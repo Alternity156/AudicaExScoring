@@ -623,6 +623,7 @@ namespace ExScoringMod
             TickGradeVisualAnimation();
             MpSession.Tick();
             MpPresence.Tick();
+            MpSeatPicker.Tick(); // after MpPresence: the same seats, and the local platform it found
             AvatarPreview.Tick();
             MpGameplay.Tick();
             LobbyPanel.Tick();
@@ -647,6 +648,7 @@ namespace ExScoringMod
         public override void OnLateUpdate()
         {
             MpPresence.LateTick();
+            MpSeatPicker.LateTick(); // this frame's shots, after every Gun.Update drew its beam
             SpectatorDiorama.LateTick(); // after MpPresence: the diorama's line widths and cameras
             VirtualSongList.Sync();
             ScrollIndicator.Tick();

@@ -60,6 +60,8 @@ namespace ExScoringMod
         private const string SpectatorRoleFeature = "spectatorRole";
         /// <summary>The v2.60 feature name: community maps as lobby songs. Doesn't need "presence".</summary>
         private const string CommunityMapsFeature = "communityMaps";
+        /// <summary>The v2.65 feature name: any player may move themselves to an empty seat. Doesn't need "presence".</summary>
+        private const string FreeSeatsFeature = "freeSeats";
 
         /// <summary>Pose rate without "poseRate" (a v2.39 server), as in v2.39.</summary>
         public const int DefaultPoseRateHz = 15;
@@ -140,6 +142,13 @@ namespace ExScoringMod
         /// can't be suggested or selected.
         /// </summary>
         public static bool CommunityMapsEnabled { get; private set; }
+
+        /// <summary>
+        /// True when the last welcome listed "freeSeats" (v2.65): this player may move themselves to an
+        /// empty seat with MoveToSeat in the lobby phase. False with an older server (which would answer
+        /// NOT_HOST) and after a disconnect; MpSeatPicker shows nothing then.
+        /// </summary>
+        public static bool FreeSeatsEnabled { get; private set; }
 
         /// <summary>How many players are watching this player right now (v2.53, from watchers). 0 outside a lobby.</summary>
         public static int WatcherCount => InLobby ? watcherCount : 0;
@@ -719,6 +728,22 @@ namespace ExScoringMod
             Request("setSeat", new JObject { ["userId"] = userId, ["seat"] = seat }, onComplete);
         }
 
+        /// <summary>
+        /// v2.65: moves this player to an empty seat (0..7), lobby phase only. Anyone may send it; a
+        /// non-host never swaps. Errors: SEAT_TAKEN, WRONG_PHASE, BAD_SEAT, NOT_IN_LOBBY, and
+        /// FREE_SEATS_OFF (client-side) when the server didn't list "freeSeats". The host still swaps
+        /// here, since the server takes the host's own setSeat the v2.39 way.
+        /// </summary>
+        public static void MoveToSeat(int seat, Action<MpError> onComplete = null)
+        {
+            if (!FreeSeatsEnabled || MyUserId == null)
+            {
+                onComplete?.Invoke(new MpError { code = "FREE_SEATS_OFF", message = "the server doesn't support moving to a free seat" });
+                return;
+            }
+            Request("setSeat", new JObject { ["userId"] = MyUserId, ["seat"] = seat }, onComplete);
+        }
+
         // ── Presence (v2.39) ──
 
         /// <summary>
@@ -917,7 +942,7 @@ namespace ExScoringMod
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("[Mp] ===== MpSession =====");
-            sb.AppendLine($"[Mp] enabled={Config.EnableOnlinePlay} state={MpClient.State} me={MyUserId ?? "none"} \"{MyNickname}\" guest={IsGuest} apiKeyRejected={ApiKeyRejected} resumeToken={(resumeToken != null ? "held" : "none")} presence={PresenceEnabled} poseRate={(PoseRateEnabled ? PoseRateHz + " Hz (server)" : PoseRateHz + " Hz (default)")} headshot={HeadshotEnabled} gunHit={GunHitEnabled} spectate={SpectateEnabled} spectatorRole={SpectatorRoleEnabled} communityMaps={CommunityMapsEnabled} watchers={WatcherCount} cosmetics={CosmeticsEnabled} assets={AssetsEnabled} seat={MySeat}");
+            sb.AppendLine($"[Mp] enabled={Config.EnableOnlinePlay} state={MpClient.State} me={MyUserId ?? "none"} \"{MyNickname}\" guest={IsGuest} apiKeyRejected={ApiKeyRejected} resumeToken={(resumeToken != null ? "held" : "none")} presence={PresenceEnabled} poseRate={(PoseRateEnabled ? PoseRateHz + " Hz (server)" : PoseRateHz + " Hz (default)")} headshot={HeadshotEnabled} gunHit={GunHitEnabled} spectate={SpectateEnabled} spectatorRole={SpectatorRoleEnabled} communityMaps={CommunityMapsEnabled} freeSeats={FreeSeatsEnabled} watchers={WatcherCount} cosmetics={CosmeticsEnabled} assets={AssetsEnabled} seat={MySeat}");
             sb.AppendLine($"[Mp] cosmetics: wanted={wantedCosmeticsKey ?? "none"} sent={(wantedCosmeticsKey != null && wantedCosmeticsKey == lastSentCosmeticsKey ? "yes" : "no")}");
             sb.AppendLine($"[Mp] clock: offset={ClockOffsetMs} ms (target {TargetClockOffsetMs}), lastRtt={LastRttMs} ms, bestRtt={BestRttMs} ms, samples={clockSamples.Count}, serverNow={ServerNowMs}");
             sb.AppendLine($"[Mp] pending requests={pendingRequests.Count}, queued={queuedRequests.Count}, location=\"{currentLocation}\" browsing={currentBrowsingSongId ?? "none"}");
@@ -1007,11 +1032,11 @@ namespace ExScoringMod
                 ["modVersion"] = ExScoring.BuildInfo.Version,
                 ["platform"] = helloPlatform,
                 ["guestName"] = helloGuestName,
-                ["features"] = new JArray(PresenceFeature, PoseRateFeature, HeadshotFeature, CosmeticsFeature, GunHitFeature, SpectateFeature, SpectatorRoleFeature, CommunityMapsFeature)
+                ["features"] = new JArray(PresenceFeature, PoseRateFeature, HeadshotFeature, CosmeticsFeature, GunHitFeature, SpectateFeature, SpectatorRoleFeature, CommunityMapsFeature, FreeSeatsFeature)
             };
             if (!string.IsNullOrEmpty(resumeToken)) hello["resumeToken"] = resumeToken;
 
-            Log($"-> hello (platform={helloPlatform}, guestName=\"{helloGuestName}\", resume={(resumeToken != null ? "yes" : "no")}, features=[{PresenceFeature}, {PoseRateFeature}, {HeadshotFeature}, {CosmeticsFeature}, {GunHitFeature}, {SpectateFeature}, {SpectatorRoleFeature}, {CommunityMapsFeature}])");
+            Log($"-> hello (platform={helloPlatform}, guestName=\"{helloGuestName}\", resume={(resumeToken != null ? "yes" : "no")}, features=[{PresenceFeature}, {PoseRateFeature}, {HeadshotFeature}, {CosmeticsFeature}, {GunHitFeature}, {SpectateFeature}, {SpectatorRoleFeature}, {CommunityMapsFeature}, {FreeSeatsFeature}])");
             MpClient.Send(hello.ToString(Formatting.None));
         }
 
@@ -1199,6 +1224,7 @@ namespace ExScoringMod
             SpectateEnabled = false;
             SpectatorRoleEnabled = false;
             CommunityMapsEnabled = false;
+            FreeSeatsEnabled = false;
             watcherCount = 0;
             lastSentWatchKey = null;
             CosmeticsEnabled = false;
@@ -1239,6 +1265,8 @@ namespace ExScoringMod
             SpectatorRoleEnabled = welcome.features != null && Array.IndexOf(welcome.features, SpectatorRoleFeature) >= 0;
             // "communityMaps" stands alone too (v2.60).
             CommunityMapsEnabled = welcome.features != null && Array.IndexOf(welcome.features, CommunityMapsFeature) >= 0;
+            // "freeSeats" stands alone too (v2.65).
+            FreeSeatsEnabled = welcome.features != null && Array.IndexOf(welcome.features, FreeSeatsFeature) >= 0;
             watcherCount = 0;
             lastSentWatchKey = null; // the watch is sent again on this connection
             // "cosmetics" only counts with "presence" too (v2.44); assets need the server's storage and a token.
@@ -1257,7 +1285,7 @@ namespace ExScoringMod
             MpClient.MarkWelcomed();
             nextPingAtMs = 0; // ping right away for a real clock sample
 
-            Log($"   welcome: userId={MyUserId} nickname=\"{MyNickname}\" guest={IsGuest}{(ApiKeyRejected ? " (API key not accepted)" : "")} lobby={(welcome.lobby != null ? welcome.lobby.code : "none")} presence={PresenceEnabled} poseRate={(PoseRateEnabled ? PoseRateHz + " Hz" : "off (" + PoseRateHz + " Hz)")} headshot={HeadshotEnabled} gunHit={GunHitEnabled} spectate={SpectateEnabled} spectatorRole={SpectatorRoleEnabled} communityMaps={CommunityMapsEnabled} watchers={WatcherCount} cosmetics={CosmeticsEnabled} assets={AssetsEnabled}");
+            Log($"   welcome: userId={MyUserId} nickname=\"{MyNickname}\" guest={IsGuest}{(ApiKeyRejected ? " (API key not accepted)" : "")} lobby={(welcome.lobby != null ? welcome.lobby.code : "none")} presence={PresenceEnabled} poseRate={(PoseRateEnabled ? PoseRateHz + " Hz" : "off (" + PoseRateHz + " Hz)")} headshot={HeadshotEnabled} gunHit={GunHitEnabled} spectate={SpectateEnabled} spectatorRole={SpectatorRoleEnabled} communityMaps={CommunityMapsEnabled} freeSeats={FreeSeatsEnabled} watchers={WatcherCount} cosmetics={CosmeticsEnabled} assets={AssetsEnabled}");
 
             if (welcome.lobby != null)
             {

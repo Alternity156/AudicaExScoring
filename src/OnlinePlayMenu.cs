@@ -13,7 +13,8 @@ namespace ExScoringMod
     ///    Auto-Download Missing Songs, Headshot Effects, Headshot Sounds, Lobby Song Preview,
     ///    Lobby Preview Volume);
     ///  - Build: the Online Play screen on the Main page (OnlinePlayScreen), not reachable from the
-    ///    song list. Its one setting is Streamer Mode at the top (the same setting as in Options > Multiplayer, for quick access);
+    ///    song list. Its one setting is Streamer Mode at the top (the same setting as in Options > Multiplayer, for quick access),
+    ///    next to the Change Seat toggle (v2.65, MpSeatPicker) while a seat change is possible;
     ///    the others live only in Options > Multiplayer. Not in a lobby: create, join by code, the public lobby
     ///    list. In a lobby: ready, leave, suggest a song, and for the host the lobby settings,
     ///    song selection, start/abort, kick and make host.
@@ -181,10 +182,24 @@ namespace ExScoringMod
             OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, StatusLine()));
 
             // Quick access to Streamer Mode (same setting as Options > Multiplayer), before any code shows.
-            OptionsMenuClone.AddRow(OptionsMenuClone.CreateToggle(0, "Streamer Mode",
+            var streamerMode = OptionsMenuClone.CreateToggle(0, "Streamer Mode",
                 () => Config.StreamerMode,
                 v => { Config.UpdateStreamerMode(v); Redraw(); },
-                "Hides lobby codes on screen (shown as ****) so stream viewers can't see them. Copy Code still copies the real code"));
+                "Hides lobby codes on screen (shown as ****) so stream viewers can't see them. Copy Code still copies the real code");
+            // v2.65: Change Seat, only while a seat change is possible (in a lobby in the lobby phase,
+            // with "freeSeats"). The phase is in LobbySignature, so the row is redrawn when it changes.
+            if (MpSeatPicker.CanPick)
+            {
+                var changeSeat = OptionsMenuClone.CreateToggle(1, "Change Seat",
+                    () => MpSeatPicker.Picking,
+                    v => MpSeatPicker.SetPicking(v),
+                    "Shows a faint platform on every empty seat. Shoot one to move there");
+                OptionsMenuClone.AddRow(streamerMode, changeSeat);
+            }
+            else
+            {
+                OptionsMenuClone.AddRow(streamerMode);
+            }
 
             MpConnectionState state = MpSession.ConnectionState;
             if (state == MpConnectionState.Disconnected)
