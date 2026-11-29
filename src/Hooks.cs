@@ -195,6 +195,7 @@ namespace ExScoringMod
 
                 if (state == MenuState.State.Launched && menuState != MenuState.State.Launched)
                 {
+                    GlobalOptions.OnRunStarted();
                     currentRunId = System.Guid.NewGuid().ToString();
                     TrippyMenu.ResetOnSongStart();
                     exTypePurple = false;
@@ -1822,6 +1823,14 @@ namespace ExScoringMod
                     return;
                 }
 
+                // The game's hidden debug options (Options > Debug, unlocked this session): autoplay
+                // or forceNoHighScoreRecords was on, so the run is never saved or uploaded.
+                if (GlobalOptions.GameDebugTaintsRun())
+                {
+                    MelonLogger.Log("[Options] Game debug options (autoplay / no high score records) on: run not saved or uploaded.");
+                    return;
+                }
+
                 if (!failed || Config.SaveFailedRunData)
                 {
                     SaveRunData(failed);
@@ -1935,6 +1944,36 @@ namespace ExScoringMod
                         SongSearchScreen.SetMenu(__instance);
                     }
                 }
+
+                // The game's own Settings menu: counts its Main buttons to find General (GlobalOptions).
+                try
+                {
+                    GlobalOptions.OnAddButtonPostfix(__instance);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[Options] Settings menu AddButton Postfix failed: " + e);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The game's own Settings menu: the first header added on Main after its 9th button is
+        /// General, where the ExScoring category buttons are moved to (GlobalOptions).
+        /// </summary>
+        [HarmonyPatch(typeof(OptionsMenu), "AddHeader", new Type[] { typeof(int), typeof(string) })]
+        private static class OptionsMenuAddHeaderPatch
+        {
+            private static void Postfix(OptionsMenu __instance, GameObject __result)
+            {
+                try
+                {
+                    GlobalOptions.OnAddHeaderPostfix(__instance, __result);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[Options] Settings menu AddHeader Postfix failed: " + e);
+                }
             }
         }
 
@@ -1958,13 +1997,51 @@ namespace ExScoringMod
                     return false;
                 }
 
+                // The game's own Settings menu: a native page replacing an ExScoring category page.
+                try
+                {
+                    GlobalOptions.OnShowPagePrefix(__instance, page);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[Options] Settings menu ShowPage Prefix failed: " + e);
+                }
+
                 return true;
             }
 
             private static void Postfix(OptionsMenu __instance, OptionsMenu.Page page)
             {
-                // Old playlist settings-panel routing retired; the playlist UI now lives
-                // entirely in the in-world folder/list navigation.
+                // The game's own Settings menu: ExScoring category buttons at the bottom of Main.
+                try
+                {
+                    GlobalOptions.OnShowPagePostfix(__instance, page);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[Options] Settings menu ShowPage Postfix failed: " + e);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The Settings menu's Back (OptionsMenu.BackOut). On an ExScoring category page it returns
+        /// to the Settings menu's Main page, like the native sub-pages, and the native BackOut is skipped.
+        /// </summary>
+        [HarmonyPatch(typeof(OptionsMenu), "BackOut", new Type[0])]
+        private static class OptionsMenuBackOutPatch
+        {
+            private static bool Prefix(OptionsMenu __instance)
+            {
+                try
+                {
+                    if (GlobalOptions.OnSettingsBackOut(__instance)) return false;
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[Options] Settings menu BackOut Prefix failed: " + e);
+                }
+                return true;
             }
         }
 

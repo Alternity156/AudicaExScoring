@@ -103,7 +103,10 @@ namespace ExScoringMod
                 OptionsMenu menu = FindNativeMenu();
                 want = menu != null
                        && menu.gameObject.activeInHierarchy
-                       && menu.mPage == OptionsMenu.Page.Customization;
+                       && menu.mPage == OptionsMenu.Page.Customization
+                       // An ExScoring category page drawn on the Settings menu is a blank
+                       // Customization page underneath (GlobalOptions), not the real one.
+                       && !GlobalOptions.CustomPageOnSettingsMenu;
             }
             catch (Exception ex)
             {

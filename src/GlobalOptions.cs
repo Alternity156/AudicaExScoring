@@ -20,11 +20,25 @@ namespace ExScoringMod
         /// <summary>Category that reveals a real, non-OptionsMenu ShellPage (e.g. Modifiers) rather
         /// than drawing rows on the cloned OptionsMenu. Pass rawPage: true to select this overload.</summary>
         public OptionsCategory(string id, string title, bool rawPage) { Id = id; Title = title; IsRawPage = rawPage; }
+
+        /// <summary>
+        /// Also listed at the bottom of the game's own Settings menu. Every category built from
+        /// rows (a Build action) is, so new categories show up there automatically. Native pages
+        /// (Customize: the Settings menu has its own button) and raw ShellPages (Modifiers: it
+        /// can't swap into the Settings panel) are song-list only.
+        /// </summary>
+        public bool InSettingsMenu => !IsRawPage && !NativePage.HasValue && Build != null;
     }
 
     /// <summary>
     /// Global options: a drill-in level showing Back + category rows in the song list. Shooting a
     /// category hides the launch panel (animated) and draws that category's controls on the clone.
+    ///
+    /// The same Categories list is also shown on the game's own Settings menu: an "ExScoring"
+    /// header and one button per category (InSettingsMenu) are added at the bottom of its Main
+    /// page. Shooting one swaps the Settings menu to that category's page in place, like the
+    /// native Audio/Graphics/... buttons, and its Back returns to Main (see the Settings menu
+    /// host region below and the ShowPage / BackOut patches in Hooks.cs).
     /// </summary>
     internal static class GlobalOptions
     {
@@ -1020,6 +1034,8 @@ namespace ExScoringMod
                     () => RunDump("MpAssets", MpAssets.DebugDump),
                     "Writes the custom model downloads and cache to the MelonLoader log");
                 OptionsMenuClone.AddRow(cosmeticsDump, assetsDump);
+
+                BuildHiddenDebugOptions();
             }),
         };
 
@@ -1034,6 +1050,93 @@ namespace ExScoringMod
             {
                 MelonLoader.MelonLogger.Log($"[Options] {name} dump failed: {ex}");
             }
+        }
+
+        // ── Hidden game debug options (Options > Debug) ───────────────────────
+        // A blank button at the bottom of the Debug page. Shot HiddenDebugShots times without leaving
+        // the page, it shows "Something happened..." (the game's debug text) and unlocks the game's
+        // own debug rows (OptionsMenu.AddDebugOptions, never called in retail) on this page. The
+        // unlock is never saved: off at every launch, on until the game closes. While it's on and
+        // DebugOverlay's autoplay / forceNoHighScoreRecords is set during a run, the run isn't saved
+        // or uploaded (GameDebugTaintsRun, Hooks.SongEndOnSongOverPatch).
+
+        private const int HiddenDebugShots = 20;
+        private const string DebugCategoryId = "opt_debug";
+
+        /// <summary>Session only (never written to Config): the game's debug rows are unlocked.</summary>
+        public static bool HiddenDebugUnlocked { get; private set; }
+        private static int hiddenDebugShotCount;
+        private static bool debugFlagsDuringRun;
+
+        /// <summary>Called from the Debug page's Build: every opening (and redraw) starts the count over.</summary>
+        private static void BuildHiddenDebugOptions()
+        {
+            hiddenDebugShotCount = 0;
+
+            if (!HiddenDebugUnlocked)
+            {
+                OptionsMenuClone.AddRow(OptionsMenuClone.CreateButton(0, "", OnHiddenDebugButtonShot, " "));
+                return;
+            }
+
+            OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, "Game Debug Options"));
+            OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0,
+                "<size=60%>Autoplay or No High Score Records on during a song: the run isn't saved or uploaded</size>"));
+            int added = OptionsMenuClone.AppendNativeDebugOptions();
+            if (added <= 0)
+                OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, "<size=60%>The game's debug options couldn't be added (see the log)</size>"));
+        }
+
+        private static void OnHiddenDebugButtonShot()
+        {
+            if (HiddenDebugUnlocked) return;
+            hiddenDebugShotCount++;
+            if (hiddenDebugShotCount < HiddenDebugShots) return;
+
+            HiddenDebugUnlocked = true;
+            MelonLogger.Log("[Options] Hidden game debug options unlocked for this session");
+            try
+            {
+                if (KataConfig.I != null)
+                    KataConfig.I.CreateDebugText("Something happened...", new Vector3(0f, -1f, 5f), 5f, null, false, 0.2f);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Log("[Options] debug text failed: " + ex.Message);
+            }
+            RedrawIfShowing(DebugCategoryId); // next frame: this button's hit event is still running
+        }
+
+        /// <summary>DebugOverlay's score-affecting flags are on right now (only possible once unlocked).</summary>
+        private static bool ScoreAffectingDebugFlagsOn()
+        {
+            if (!HiddenDebugUnlocked) return false;
+            try
+            {
+                DebugOverlay overlay = DebugOverlay.I;
+                return overlay != null && (overlay.autoplay || overlay.forceNoHighScoreRecords);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>From SetState when a song starts (Launched): latches the flags for this run.</summary>
+        public static void OnRunStarted()
+        {
+            debugFlagsDuringRun = ScoreAffectingDebugFlagsOn();
+        }
+
+        /// <summary>
+        /// The run must not be saved or uploaded: autoplay or forceNoHighScoreRecords was on when it
+        /// started or is on now that it ends.
+        /// </summary>
+        public static bool GameDebugTaintsRun()
+        {
+            bool tainted = debugFlagsDuringRun || ScoreAffectingDebugFlagsOn();
+            debugFlagsDuringRun = false;
+            return tainted;
         }
 
         // ── Song-list view (Back + categories) ────────────────────────────────
@@ -1207,28 +1310,328 @@ namespace ExScoringMod
             DebugLog.Log($"[Options] RestoreIfPending: catId={restoreCategoryId}");
         }
 
-        /// <summary>True while this category is the one drawn on the clone.</summary>
-        public static bool IsShowing(string categoryId)
+        /// <summary>True while this category is the one drawn on the song-list clone.</summary>
+        private static bool IsShowingOnSongList(string categoryId)
         {
             return panelShown && activeCategory != null && activeCategory.Id == categoryId;
         }
 
+        /// <summary>True while this category is the one drawn on the clone or on the Settings menu.</summary>
+        public static bool IsShowing(string categoryId)
+        {
+            return IsShowingOnSongList(categoryId) || ShowingOnSettingsMenu(categoryId);
+        }
+
         /// <summary>
-        /// Redraws the given category next frame if it's the one currently showing. Next frame, because
+        /// The OptionsMenu this category is drawn on right now: the song-list clone or the game's
+        /// Settings menu. Null when it isn't showing.
+        /// </summary>
+        public static OptionsMenu MenuShowing(string categoryId)
+        {
+            if (IsShowingOnSongList(categoryId)) return OptionsMenuClone.Menu;
+            if (ShowingOnSettingsMenu(categoryId)) return settingsMenu;
+            return null;
+        }
+
+        /// <summary>
+        /// Redraws the given category next frame wherever it's currently showing. Next frame, because
         /// redrawing wipes every row — including a button whose hit event may still be running. Used by
         /// AudicaExStatus so Options > Leaderboard's Paste/Delete API Key label follows the key state.
         /// </summary>
         public static void RedrawIfShowing(string categoryId)
         {
-            if (!panelShown || activeCategory == null || activeCategory.Id != categoryId) return;
-            MelonCoroutines.Start(RedrawRoutine(categoryId));
+            if (IsShowingOnSongList(categoryId))
+                MelonCoroutines.Start(RedrawRoutine(categoryId));
+            if (ShowingOnSettingsMenu(categoryId))
+                MelonCoroutines.Start(SettingsRedrawRoutine(categoryId));
         }
 
         private static IEnumerator RedrawRoutine(string categoryId)
         {
             yield return null;
-            if (!panelShown || activeCategory == null || activeCategory.Id != categoryId) yield break;
+            if (!IsShowingOnSongList(categoryId)) yield break;
             DrawCategory(activeCategory);
+        }
+
+        // ── Settings menu host ────────────────────────────────────────────────
+        // The game's own Settings OptionsMenu (menu/ShellPage_Settings/.../Options). Its Main page
+        // gets an "ExScoring" header + a button per category; a category page is drawn on it with
+        // OptionsMenuClone.DrawOn (blank Customization page + our rows), so it replaces Main in place.
+        // MenuState stays SettingsPage throughout.
+
+        private const string SettingsPageName = "ShellPage_Settings";
+        private const string SettingsHeader = "ExScoring";
+
+        private static OptionsMenu settingsMenu;
+        private static ShellPage settingsShellPage;
+        private static OptionsCategory settingsCategory; // drawn on the Settings menu, or null
+        private static bool settingsCustomDrawn;          // our rows are what the Settings menu shows
+        // Where our rows go on Main: just above the first header the game adds after its 9th Main
+        // button. That's General (any language), right after the section Arena Loader puts its
+        // "Customize Arena" button in (it adds it next to the 9th button). Not found: bottom.
+        private const int SettingsAnchorAfterButtons = 9;
+        private static int settingsMainButtonCount;
+        private static GameObject settingsGeneralHeader;
+        private static bool appendingSettingsButtons;
+
+        private static float settingsMainScrollIndex = -1f; // Main page's scroll position (ShellScrollable.mIndex) when a category was opened, < 0 = none
+
+        /// <summary>
+        /// True for the game's own Settings OptionsMenu: one under menu/ShellPage_Settings. The
+        /// song-list clone, the Online Play copy and the history/leaderboard clones never are (their
+        /// roots are renamed and not under "menu/ShellPage_Settings"). Caches the menu and its
+        /// ShellPage. Works while the page is inactive (no GameObject.Find).
+        /// </summary>
+        public static bool IsSettingsMenu(OptionsMenu menu)
+        {
+            if (menu == null) return false;
+            if (settingsMenu != null && menu.Pointer == settingsMenu.Pointer) return true;
+
+            Transform t = menu.transform;
+            while (t != null)
+            {
+                if (t.name == SettingsPageName)
+                {
+                    if (t.parent == null || t.parent.name != "menu") return false;
+                    ShellPage shell = t.GetComponent<ShellPage>();
+                    if (shell == null) return false;
+
+                    // A new Settings menu (menu scene rebuilt): forget anything drawn on the old one.
+                    settingsCategory = null;
+                    settingsCustomDrawn = false;
+                    settingsMenu = menu;
+                    settingsShellPage = shell;
+                    DebugLog.Log("[Options] Settings menu found");
+                    return true;
+                }
+                t = t.parent;
+            }
+            return false;
+        }
+
+        /// <summary>True while our rows (any category) are what the Settings menu shows.</summary>
+        public static bool CustomPageOnSettingsMenu =>
+            settingsCustomDrawn && settingsMenu != null && settingsMenu.gameObject.activeInHierarchy;
+
+        /// <summary>True while this category is the one drawn on the Settings menu (and it's up).</summary>
+        public static bool ShowingOnSettingsMenu(string categoryId)
+        {
+            return CustomPageOnSettingsMenu && settingsCategory != null && settingsCategory.Id == categoryId;
+        }
+
+        /// <summary>
+        /// OptionsMenu.ShowPage Prefix. A native page (not our own DrawOn, which sets allowShowPage)
+        /// replacing our category page on the Settings menu: forget the category.
+        /// </summary>
+        public static void OnShowPagePrefix(OptionsMenu menu, OptionsMenu.Page page)
+        {
+            if (OptionsMenuClone.allowShowPage) return;
+            if (!IsSettingsMenu(menu)) return;
+
+            // A native page is about to be built: look for General again.
+            settingsMainButtonCount = 0;
+            settingsGeneralHeader = null;
+
+            if (!settingsCustomDrawn) return;
+
+            DebugLog.Log($"[Options] Settings menu: native page {page} replaces {settingsCategory?.Title}");
+            ColorPickerPopup.CancelIfOpen();
+            settingsCategory = null;
+            settingsCustomDrawn = false;
+            // Back handled natively lands on Main (the Postfix restores the scroll); any other page
+            // means we didn't go back, so the saved position is dropped.
+            if (page != OptionsMenu.Page.Main) settingsMainScrollIndex = -1f;
+        }
+
+        /// <summary>OptionsMenu.ShowPage Postfix. The Settings menu's Main page was built: add our buttons.</summary>
+        public static void OnShowPagePostfix(OptionsMenu menu, OptionsMenu.Page page)
+        {
+            if (page != OptionsMenu.Page.Main || OptionsMenuClone.allowShowPage) return;
+            if (!IsSettingsMenu(menu)) return;
+            // Settings opened from inside a song: the categories were built for the menus, so not there.
+            if (menu.fromSong) { settingsMainScrollIndex = -1f; return; }
+            AppendSettingsButtons(menu);
+            RestoreSettingsMainScroll(menu);
+        }
+
+        /// <summary>
+        /// Back from one of our pages: put Main's list back where it was when the category was opened.
+        /// Now and again next frame, in case the native code resets the scroll after ShowPage returns.
+        /// </summary>
+        private static void RestoreSettingsMainScroll(OptionsMenu menu)
+        {
+            float saved = settingsMainScrollIndex;
+            settingsMainScrollIndex = -1f;
+            if (saved <= 0f || menu.scrollable == null) return;
+
+            menu.scrollable.SnapTo(saved, true);
+            MelonCoroutines.Start(RestoreSettingsMainScrollNextFrame(menu, saved));
+            DebugLog.Log($"[Options] Settings menu: Main scroll restored to {saved:N2}");
+        }
+
+        private static IEnumerator RestoreSettingsMainScrollNextFrame(OptionsMenu menu, float saved)
+        {
+            yield return null;
+            if (menu == null || menu.scrollable == null) yield break;
+            if (settingsCustomDrawn || menu.mPage != OptionsMenu.Page.Main) yield break; // moved on meanwhile
+            if (Mathf.Abs(menu.scrollable.mIndex - saved) > 0.01f) menu.scrollable.SnapTo(saved, true);
+        }
+
+        /// <summary>OptionsMenu.AddButton Postfix: counts the game's buttons on the Settings menu's Main page.</summary>
+        public static void OnAddButtonPostfix(OptionsMenu menu)
+        {
+            if (appendingSettingsButtons || OptionsMenuClone.allowShowPage) return;
+            if (menu == null || menu.mPage != OptionsMenu.Page.Main) return;
+            if (!IsSettingsMenu(menu)) return;
+            settingsMainButtonCount++;
+        }
+
+        /// <summary>
+        /// OptionsMenu.AddHeader Postfix: the first header the game adds on the Settings menu's Main
+        /// page after its 9th button is General, where our rows go (text-independent, so any language).
+        /// </summary>
+        public static void OnAddHeaderPostfix(OptionsMenu menu, GameObject header)
+        {
+            if (appendingSettingsButtons || settingsGeneralHeader != null || header == null) return;
+            if (settingsMainButtonCount < SettingsAnchorAfterButtons) return;
+            if (menu == null || menu.mPage != OptionsMenu.Page.Main) return;
+            if (!IsSettingsMenu(menu)) return;
+            settingsGeneralHeader = header;
+            DebugLog.Log($"[Options] Settings menu: anchor header found after {settingsMainButtonCount} buttons");
+        }
+
+        /// <summary>
+        /// Moves our rows (scrollable rows from index start to the end) to just above the General
+        /// header's row, then lays the list out again. Leaves them at the bottom if it isn't found.
+        /// Only ShellScrollable.mRows (what positions the rows) is reordered, not OptionsMenu.mRows.
+        /// </summary>
+        private static void MoveSettingsRowsAboveGeneral(OptionsMenu menu, int start)
+        {
+            ShellScrollable scrollable = menu.scrollable;
+            var rows = scrollable != null ? scrollable.mRows : null;
+            if (rows == null) return;
+
+            int count = rows.Count - start;
+            if (count <= 0) return;
+
+            GameObject anchor = settingsGeneralHeader;
+            if (anchor == null)
+            {
+                DebugLog.Log("[Options] Settings menu: no anchor header, buttons left at the bottom");
+                return;
+            }
+
+            int anchorIndex = -1;
+            for (int i = 0; i < start && anchorIndex < 0; i++)
+            {
+                ShellScrollable.ScrollRow row = rows[i];
+                var items = row != null ? row.mRowItems : null;
+                if (items == null) continue;
+                for (int j = 0; j < items.Count; j++)
+                {
+                    GameObject item = items[j];
+                    if (item != null && item.Pointer == anchor.Pointer) { anchorIndex = i; break; }
+                }
+            }
+            if (anchorIndex < 0)
+            {
+                DebugLog.Log("[Options] Settings menu: anchor header's row not found, buttons left at the bottom");
+                return;
+            }
+
+            var ours = new List<ShellScrollable.ScrollRow>();
+            for (int i = start; i < rows.Count; i++) ours.Add(rows[i]);
+            for (int i = rows.Count - 1; i >= start; i--) rows.RemoveAt(i);
+            for (int k = 0; k < ours.Count; k++) rows.Insert(anchorIndex + k, ours[k]);
+
+            scrollable.SnapTo(scrollable.mIndex, true); // re-lay out the rows in their new order
+            DebugLog.Log($"[Options] Settings menu: {count} rows moved above row {anchorIndex}");
+        }
+
+        /// <summary>
+        /// OptionsMenu.BackOut Prefix. On one of our pages, Back returns to the Settings menu's Main
+        /// page (like the native sub-pages) instead of whatever the native Customization page does.
+        /// Returns true when handled (skip the native BackOut).
+        /// </summary>
+        public static bool OnSettingsBackOut(OptionsMenu menu)
+        {
+            if (!settingsCustomDrawn || !IsSettingsMenu(menu)) return false;
+
+            DebugLog.Log($"[Options] Settings menu: Back from {settingsCategory?.Title}");
+            ColorPickerPopup.CancelIfOpen();
+            settingsCategory = null;
+            settingsCustomDrawn = false;
+            menu.ShowPage(OptionsMenu.Page.Main); // Postfix adds our buttons again
+            return true;
+        }
+
+        private static void AppendSettingsButtons(OptionsMenu menu)
+        {
+            var cats = Categories.FindAll(c => c.InSettingsMenu);
+            if (cats.Count == 0) return;
+
+            var existing = menu.scrollable != null ? menu.scrollable.mRows : null;
+            int start = existing != null ? existing.Count : 0;
+
+            appendingSettingsButtons = true;
+            try
+            {
+                OptionsMenuClone.AppendOn(menu, settingsShellPage, () =>
+                {
+                    OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, SettingsHeader));
+                    for (int i = 0; i < cats.Count; i += 2)
+                    {
+                        OptionsCategory a = cats[i];
+                        GameObject left = OptionsMenuClone.CreateButton(0, a.Title, () => OnSettingsCategoryShot(a));
+                        GameObject right = null;
+                        if (i + 1 < cats.Count)
+                        {
+                            OptionsCategory b = cats[i + 1];
+                            right = OptionsMenuClone.CreateButton(1, b.Title, () => OnSettingsCategoryShot(b));
+                        }
+                        OptionsMenuClone.AddRow(left, right);
+                    }
+                });
+            }
+            finally
+            {
+                appendingSettingsButtons = false;
+            }
+            DebugLog.Log($"[Options] Settings menu: added {cats.Count} category buttons");
+
+            MoveSettingsRowsAboveGeneral(menu, start);
+        }
+
+        private static void OnSettingsCategoryShot(OptionsCategory cat)
+        {
+            DebugLog.Log($"[Options] Settings menu: category shot: {cat.Title}");
+            // Shot from Main (not a redraw of one of our pages): remember where its list was.
+            if (!settingsCustomDrawn && settingsMenu != null && settingsMenu.scrollable != null)
+                settingsMainScrollIndex = settingsMenu.scrollable.mIndex;
+            // Next frame: drawing wipes every row, including the button whose hit event is running.
+            MelonCoroutines.Start(OpenOnSettingsNextFrame(cat));
+        }
+
+        private static IEnumerator OpenOnSettingsNextFrame(OptionsCategory cat)
+        {
+            yield return null;
+            if (settingsMenu == null || !settingsMenu.gameObject.activeInHierarchy) yield break;
+            DrawOnSettings(cat);
+        }
+
+        private static IEnumerator SettingsRedrawRoutine(string categoryId)
+        {
+            yield return null;
+            if (!ShowingOnSettingsMenu(categoryId)) yield break;
+            DrawOnSettings(settingsCategory);
+        }
+
+        private static void DrawOnSettings(OptionsCategory cat)
+        {
+            ColorPickerPopup.CancelIfOpen(); // the rows driving the picker are about to be wiped
+            settingsCategory = cat;
+            settingsCustomDrawn = true;
+            OptionsMenuClone.DrawOn(settingsMenu, settingsShellPage, cat.Title, cat.Build);
         }
 
         private static void DrawCategory(OptionsCategory cat)

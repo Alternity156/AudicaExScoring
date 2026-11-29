@@ -208,11 +208,21 @@ namespace ExScoringMod
 
         private static PlayerPreferences Prefs => PlayerPreferences.I;
 
-        /// <summary>True while Options > Spectator Camera is drawn on our clone.</summary>
-        private static bool PageShowing =>
-            GlobalOptions.IsShowing(CategoryId)
-            && OptionsMenuClone.Menu != null
-            && OptionsMenuClone.Menu.gameObject.activeInHierarchy;
+        /// <summary>True while Options > Spectator Camera is drawn on our clone or on the game's Settings menu.</summary>
+        private static bool PageShowing
+        {
+            get
+            {
+                OptionsMenu menu = GlobalOptions.MenuShowing(CategoryId);
+                return menu != null && menu.gameObject.activeInHierarchy;
+            }
+        }
+
+        /// <summary>
+        /// On the game's own Settings menu the preview display is already where the native Spectator
+        /// Cam page shows it, so it isn't moved (only forced on and shaped).
+        /// </summary>
+        private static bool PageOnSettingsMenu => GlobalOptions.ShowingOnSettingsMenu(CategoryId);
 
         private static SpectatorCam FindSpectator()
         {
@@ -623,7 +633,7 @@ namespace ExScoringMod
             GameObject display = cam.previewCamDisplay;
             if (preview == null || display == null) return;
 
-            if (!previewMoved) MovePreviewOntoClone(display);
+            if (!previewMoved && !PageOnSettingsMenu) MovePreviewOntoClone(display);
 
             if (!preview.gameObject.activeSelf) preview.gameObject.SetActive(true);
             if (!display.activeSelf) display.SetActive(true);

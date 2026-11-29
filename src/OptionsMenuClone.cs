@@ -402,6 +402,104 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>
+        /// Adds build's rows after whatever the menu already shows: no page switch, no wipe, no
+        /// title change. Used to put the category buttons at the bottom of the game's own Settings
+        /// Main page (GlobalOptions), with their buttons tied to that menu's ShellPage.
+        /// </summary>
+        public static void AppendOn(OptionsMenu menu, ShellPage shellPage, Action build)
+        {
+            if (menu == null) return;
+
+            OptionsMenu previousTarget = drawTarget;
+            ShellPage previousShellPage = drawTargetShellPage;
+            drawTarget = menu;
+            drawTargetShellPage = shellPage;
+            try
+            {
+                build?.Invoke();
+            }
+            finally
+            {
+                drawTarget = previousTarget;
+                drawTargetShellPage = previousShellPage;
+            }
+        }
+
+        /// <summary>
+        /// Adds the game's own hidden debug rows (OptionsMenu.AddDebugOptions, never called in retail)
+        /// to Target after the rows already there. AddDebugOptions only builds them into mRows (via
+        /// AddItem and the per-column mRowCount counters), so: point the counters at the end of mRows,
+        /// call it, push the new mRows entries to the scroll list, and tie their GunButtons to the
+        /// page's ShellPage. DebugOverlay.I is created first if missing, in case its toggles read it.
+        /// Returns the number of rows added (0 on failure, logged).
+        /// </summary>
+        public static int AppendNativeDebugOptions()
+        {
+            OptionsMenu menu = Target;
+            if (menu == null) return 0;
+
+            try
+            {
+                EnsureDebugOverlay();
+
+                var rows = menu.mRows;
+                int before = rows != null ? rows.Count : 0;
+
+                var counts = menu.mRowCount;
+                if (counts != null)
+                    for (int c = 0; c < counts.Length; c++) counts[c] = before;
+
+                menu.AddDebugOptions();
+
+                rows = menu.mRows;
+                int after = rows != null ? rows.Count : 0;
+                ShellPage shellPage = TargetShellPage;
+                for (int i = before; i < after; i++)
+                {
+                    var row = rows[i];
+                    if (row == null || row.Count == 0) continue;
+                    menu.scrollable.AddRow(row);
+
+                    for (int j = 0; j < row.Count; j++)
+                    {
+                        GameObject item = row[j];
+                        if (item == null) continue;
+                        var buttons = item.GetComponentsInChildren<GunButton>(true);
+                        for (int k = 0; k < buttons.Length; k++)
+                        {
+                            GunButton gb = buttons[k];
+                            if (gb == null) continue;
+                            if (shellPage != null) gb.mShellPage = shellPage;
+                            gb.SetInteractable(true);
+                        }
+                    }
+                }
+
+                DebugLog.Log($"[Options] game debug options: {after - before} rows added");
+                return after - before;
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Log("[Options] game debug options failed: " + ex);
+                return 0;
+            }
+        }
+
+        // The one we spawned: DebugOverlay.I is only set in its Start(), so it can still be null the
+        // frame after spawning, and a redraw then mustn't spawn a second one.
+        private static GameObject spawnedDebugOverlay;
+
+        private static void EnsureDebugOverlay()
+        {
+            if (DebugOverlay.I != null || spawnedDebugOverlay != null) return;
+            var go = new GameObject("DebugOverlay");
+            spawnedDebugOverlay = go;
+            GameObject.DontDestroyOnLoad(go);
+            go.AddComponent<DebugOverlay>();
+            DebugLog.Log($"[Options] DebugOverlay created (I set: {DebugOverlay.I != null})");
+        }
+
         // ── Create-only (returns the control's GameObject, does NOT add a row) ──
 
         public static GameObject CreateHeader(int col, string text)
