@@ -2421,6 +2421,11 @@ namespace ExScoringMod
                     return;
                 }
 
+                // The online match pause menu: nothing is paused, so no pause is counted, and the
+                // page shows only Resume and the song-list button (MatchPauseMenu hides the rest).
+                if (state == InGameUI.State.PausePage && MatchPauseMenu.IsOpening)
+                    return;
+
                 if (state == InGameUI.State.FailedPage)
                 {
                     CreateDeleteButton(ButtonUtils.ButtonLocation.Failed);

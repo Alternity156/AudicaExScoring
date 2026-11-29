@@ -961,11 +961,28 @@ namespace ExScoringMod
         private static bool LobbyPauseBlocked => MpSession.InLobby || PauseBlocked;
 
         /// <summary>
+        /// MatchPauseMenu may open: a match run (held at its start or playing) that hasn't finished,
+        /// in a launched song with no in-game page up.
+        /// </summary>
+        public static bool CanOpenMatchMenu
+        {
+            get
+            {
+                if (!InMatchRun || finishedSent) return false;
+                if (menuState != MenuState.State.Launched) return false;
+                if (InGameUI.I == null || InGameUI.I.GetState() != InGameUI.State.None) return false;
+                if (SongEnd.I != null && SongEnd.I.mSongOver) return false;
+                return true;
+            }
+        }
+
+        /// <summary>
         /// From InGameUISetStatePatch.Prefix: some pause paths (the SteamVR dashboard opening)
         /// set InGameUI's state to PausePage directly instead of going through GoToPausePage.
         /// </summary>
         public static bool ShouldBlockPausePage()
         {
+            if (MatchPauseMenu.IsOpening) return false;
             if (!LobbyPauseBlocked) return false;
             Log("Pause page blocked while in an online lobby.");
             return true;
@@ -977,13 +994,7 @@ namespace ExScoringMod
             released = true;
             long lateMs = now - releaseAtLocalMs;
 
-            // The player opened the pause menu during the hold: their own Resume starts the song.
-            if (InGameUI.I != null && InGameUI.I.GetState() == InGameUI.State.PausePage)
-            {
-                Log($"Start time reached with the pause menu open ({lateMs} ms): the player's Resume will start the song.");
-                return;
-            }
-
+            // Starts on time even with the match pause menu open: that menu never pauses anything.
             allowResume = true;
             try
             {
@@ -1011,6 +1022,7 @@ namespace ExScoringMod
 
         private static void EndRun()
         {
+            MatchPauseMenu.Reset();
             runMatchId = null;
             holding = false;
             released = false;
@@ -1251,15 +1263,26 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// Headset off, lost VR/input/app focus, and the held pause button all go through
-        /// CheckForPause (it reads PauseHandler.hardwareState). Skipped while in an online lobby.
+        /// Headset off, lost VR/input/app focus, the SteamVR dashboard (IsSystemUIActive) and the
+        /// held pause button all go through CheckForPause, which ends in PauseScreen.Pause. Skipped
+        /// while in an online lobby; instead MatchPauseMenu reads the held pause button alone and,
+        /// during a match run, opens the pause menu without pausing.
         /// </summary>
         [HarmonyPatch(typeof(PauseHandler), "CheckForPause", new Type[0])]
         private static class PauseHandlerCheckForPausePatch
         {
-            private static bool Prefix()
+            private static bool Prefix(PauseHandler __instance)
             {
-                return !LobbyPauseBlocked;
+                if (!LobbyPauseBlocked) return true;
+                try
+                {
+                    MatchPauseMenu.CheckHold(__instance);
+                }
+                catch (Exception ex)
+                {
+                    MelonLogger.Log($"[MpGame] Match pause menu check failed: {ex}");
+                }
+                return false;
             }
         }
 
