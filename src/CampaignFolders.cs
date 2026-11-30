@@ -558,7 +558,12 @@ namespace ExScoringMod
             switch (state)
             {
                 case MenuState.State.CampaignSelectPage:
-                    if (allowCampaignSelectPage) return; // showing the difficulty gate
+                    if (allowCampaignSelectPage)
+                    {
+                        // Showing the difficulty gate: let the song page animate out and back in.
+                        ExScoring.suppressShellPageAnimations = false;
+                        return;
+                    }
                     // Main menu Campaign button (and the options menu's copy of it): the campaign list.
                     Disarm();
                     ForceQuickplay();
@@ -569,6 +574,10 @@ namespace ExScoringMod
                 case MenuState.State.CampaignNarrativePage:
                     allowCampaignSelectPage = false;
                     difficultyGateOpen = false;
+                    // The song page blocks its own page animations while it's up; with them blocked
+                    // here it never animates back in after the story's Continue (empty menu). The
+                    // song page setup turns the blocking on again once it's back.
+                    ExScoring.suppressShellPageAnimations = false;
                     return;
 
                 case MenuState.State.CampaignSongSelectPage:

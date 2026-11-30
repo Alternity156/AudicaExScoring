@@ -847,6 +847,10 @@ namespace ExScoringMod
         /// </summary>
         public static List<ViewRow> BuildView()
         {
+            // The sort button only applies to the root view (pack folders open in place there);
+            // drill-in levels (Campaigns, Playlists, Add to Playlist, Options, folder editing) hide it.
+            SetSortControlsVisible(level == NavLevel.Root);
+
             switch (level)
             {
                 case NavLevel.PlaylistList: return PlaylistNav.BuildPlaylistListView();
