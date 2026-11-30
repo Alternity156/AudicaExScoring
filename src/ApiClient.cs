@@ -70,6 +70,9 @@ namespace ExScoringMod
                     submitData.communityMapName = mapEntry.name;
                 }
 
+                // Played from a campaign: say which one (ApiContract v2.66). Null otherwise.
+                submitData.campaign = CampaignFolders.BuildRunCampaign(selectedSongData.songID);
+
                 string json = JsonConvert.SerializeObject(submitData, runDataSerializerSettings);
                 byte[] gzipBody = GzipCompress(json);
 

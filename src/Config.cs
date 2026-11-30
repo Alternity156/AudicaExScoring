@@ -236,7 +236,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterFloat(Category, nameof(MenuAimAssistWindowMs), 100f, "How far back (ms) menu aim assist looks for a button you were aiming at [30,200,5,100]");
             MelonPrefs.RegisterBool(Category, nameof(WrapSongList), false, "Loops the song list like a wheel — scrolling or dragging past either end wraps around to the other");
             MelonPrefs.RegisterBool(Category, nameof(GoldCommunityMapSongs), true, "Gives songs that have community maps the gold song list button (the early-access contest look)");
-            MelonPrefs.RegisterBool(Category, nameof(OptionsBackToSongList), true, "While in the song list's Options menu, the bottom Back button returns to the song list instead of the main menu");
+            MelonPrefs.RegisterBool(Category, nameof(OptionsBackToSongList), true, "Inside a song list folder (playlists, Options, campaigns, folder editing), the bottom Back button goes back one level instead of going to the main menu");
             MelonPrefs.RegisterBool(Category, nameof(PracticeModeMinimizeButtonEnabled), true, "Adds a button in practice mode to minimize its panel");
             MelonPrefs.RegisterInt(Category, nameof(RandomSongScope), 0, "Random Song source: 0 = Folder Songs, 1 = All Songs");
             MelonPrefs.RegisterString(Category, nameof(StartingSort), "Default", "Song list sort used when the game starts: Default, AToZ, ZToA, MostStars, LeastStars, MostPlayed, LeastPlayed, MostRecent, Artist, Mapper, DateAdded, ExRank (EX scoring only)");

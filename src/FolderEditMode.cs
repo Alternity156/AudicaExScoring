@@ -526,7 +526,7 @@ namespace ExScoringMod
             RedrawNextFrame();
         }
 
-        private static void CancelPicker()
+        internal static void CancelPicker()
         {
             ClearTransient();
             ClearMove();

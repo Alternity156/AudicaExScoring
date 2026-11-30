@@ -38,6 +38,7 @@ namespace ExScoringMod
         public bool disabled;     // action/downloadable: shown but not shootable
         public bool labelOnly;    // action: plain label (e.g. playlist title) — not dimmed, colliders off so the gun can't highlight or hit it
         public string mapPath;    // song: community map file shown by this row (songID is the parent song), or null
+        public string campaignLine; // song: text shown in place of the mapper line (campaign stars + challenges), or null
         internal FolderStyle style; // header: folder.json customization (display name, image, text color), or null
 
         /// <summary>
@@ -415,6 +416,7 @@ namespace ExScoringMod
             public bool inUse;
             public string boundSong; // last song Init()'d, to skip redundant rebinds
             public string appliedTitle; // title override currently shown on this item, or null
+            public string appliedCampaignLine; // campaign line currently shown in the mapper label, or null
 
             // Gold button for songs that have community maps: the Quad's own material
             // ("ButtonMirror (Instance)") is kept so a recycled item can be put back to silver.
@@ -1125,12 +1127,15 @@ namespace ExScoringMod
                 // Also re-Init when the item isn't wired to the live SongSelect: a pooled item that
                 // survived a menu rebuild (parked in the DontDestroyOnLoad holder) keeps a dead
                 // mSongSelect, and native OnSelect then throws before selecting the song.
+                // A campaign line (mapper label) that this row doesn't want also needs a re-Init.
                 if (pi.boundSong != rowKey || (pi.appliedTitle != null && pi.appliedTitle != row.titleOverride)
+                    || pi.appliedCampaignLine != row.campaignLine
                     || !IsWiredToCurrentSelect(pi.ssi))
                 {
                     if (pi.ssi != null) pi.ssi.Init(row.songID, songSelect);
                     pi.boundSong = rowKey;
                     pi.appliedTitle = null;
+                    pi.appliedCampaignLine = null;
                 }
 
                 if (row.titleOverride != null && pi.appliedTitle != row.titleOverride)
@@ -1140,6 +1145,13 @@ namespace ExScoringMod
                 // (A later normal row has a different key, so its Init puts the mapper back.)
                 if (row.mapPath != null && pi.ssi != null && pi.ssi.mapperLabel != null)
                     pi.ssi.mapperLabel.text = "";
+
+                // Campaign view rows: the song's campaign stars and challenges in the mapper line.
+                if (row.campaignLine != null && pi.ssi != null && pi.ssi.mapperLabel != null)
+                {
+                    pi.ssi.mapperLabel.text = row.campaignLine;
+                    pi.appliedCampaignLine = row.campaignLine;
+                }
 
                 // Gold button (the early-access contest look) on songs that have community maps.
                 // Only the song's own row; the map rows in the Community Maps folder stay silver.
@@ -2209,8 +2221,10 @@ namespace ExScoringMod
     [HarmonyPatch(typeof(SongSelect), "ShowSongList", new Type[0])]
     internal static class VListShowSongListPatch
     {
-        private static void Prefix()
+        private static void Prefix(SongSelect __instance)
         {
+            // The native campaign page has its own SongSelect: it isn't ours.
+            if (CampaignFolders.IsCampaignSongSelect(__instance)) return;
             VirtualSongList.LogStateBeforeRebuild();
             if (VirtualSongList.IsActive) VirtualSongList.Teardown();
         }
@@ -2226,6 +2240,7 @@ namespace ExScoringMod
         private static Exception Finalizer(SongSelect __instance, Exception __exception)
         {
             if (__exception == null) return null; // success path: the postfix handled the rebuild
+            if (CampaignFolders.IsCampaignSongSelect(__instance)) return __exception; // not ours
 
             DebugLog.Log("[VList] Swallowed ShowSongList exception: " + __exception.Message);
             try { FolderRowManager.Rebuild(__instance); }

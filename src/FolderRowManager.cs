@@ -25,7 +25,11 @@ namespace ExScoringMod
         private static bool handlerWired = false;
 
         // ── Navigation level (playlists) ──────────────────────────────────────
-        internal enum NavLevel { Root, PlaylistList, PlaylistContents, AddPicker, GlobalOptions, FolderEdit, FolderEditPicker }
+        internal enum NavLevel
+        {
+            Root, PlaylistList, PlaylistContents, AddPicker, GlobalOptions, FolderEdit, FolderEditPicker,
+            CampaignList, CampaignDifficulty, CampaignContents
+        }
         private static NavLevel level = NavLevel.Root;
         private static string currentPlaylist = null;
         private static readonly Stack<float> scrollStack = new Stack<float>();
@@ -262,6 +266,131 @@ namespace ExScoringMod
             VirtualSongList.SetView(BuildView(), 0f, level == NavLevel.Root);
         }
 
+        // ── Campaign navigation (CampaignFolders builds the rows) ──────────────
+
+        public static bool InCampaignNav =>
+            level == NavLevel.CampaignList || level == NavLevel.CampaignDifficulty || level == NavLevel.CampaignContents;
+        public static bool InCampaignContents => level == NavLevel.CampaignContents;
+
+        /// <summary>Root "Campaigns" row: the campaign list.</summary>
+        public static void EnterCampaignList()
+        {
+            MarathonSetup.CancelIfActive();
+            PlaylistNav.ClearTransient();
+            scrollStack.Push(VirtualSongList.GetScroll());
+            scrollWrapStack.Push(Config.WrapSongList);
+            level = NavLevel.CampaignList;
+            CampaignFolders.OnEnterCampaignNav();
+            VirtualSongList.SetView(BuildView(), 0f, false);
+        }
+
+        /// <summary>A campaign row: that campaign's difficulties.</summary>
+        public static void EnterCampaignDifficulty()
+        {
+            if (level != NavLevel.CampaignList) return;
+            scrollStack.Push(VirtualSongList.GetScroll());
+            scrollWrapStack.Push(Config.WrapSongList);
+            level = NavLevel.CampaignDifficulty;
+            VirtualSongList.SetView(BuildView(), 0f, false);
+        }
+
+        /// <summary>
+        /// Main menu Campaign button (redirected from the native campaign select page, before the
+        /// song page opens): the song list starts on the campaign list. Its Back leads to the root.
+        /// </summary>
+        public static void ShowCampaignListFromMenu()
+        {
+            MarathonSetup.CancelIfActive();
+            PlaylistNav.ClearTransient();
+            if (level != NavLevel.Root) ResetNav();
+            scrollStack.Clear();
+            scrollWrapStack.Clear();
+            scrollStack.Push(0f);
+            scrollWrapStack.Push(Config.WrapSongList);
+            level = NavLevel.CampaignList;
+            CampaignFolders.OnEnterCampaignNav();
+            // The song page opens after this (from the main menu) and builds the view itself.
+        }
+
+        /// <summary>
+        /// The game went to its campaign song page (difficulty picked, story page closed, back from
+        /// a campaign song), redirected to the song page: show the campaign view. Already there
+        /// (back from a song) just refreshes. Runs inside SetState, so the view is pushed a frame later.
+        /// </summary>
+        public static void ShowCampaignContents(float? pushScroll)
+        {
+            // Still on the song page (difficulty row shot, no story page): nothing rebuilds the
+            // list, so it's pushed here. From the story page, the gate or a song, the song page
+            // opens again and builds the view itself.
+            bool alreadyOnSongPage = ExScoring.menuState == MenuState.State.SongPage ||
+                                     ExScoring.menuState == MenuState.State.LaunchPage;
+
+            if (level != NavLevel.CampaignContents)
+            {
+                if (level != NavLevel.CampaignDifficulty && level != NavLevel.CampaignList)
+                {
+                    // Not reached through our list (shouldn't happen): enter the campaign levels first.
+                    if (level != NavLevel.Root) ResetNav();
+                    scrollStack.Push(VirtualSongList.GetScroll());
+                    scrollWrapStack.Push(Config.WrapSongList);
+                    CampaignFolders.OnEnterCampaignNav();
+                    pushScroll = 0f;
+                }
+                scrollStack.Push(pushScroll ?? VirtualSongList.GetScroll());
+                scrollWrapStack.Push(Config.WrapSongList);
+                level = NavLevel.CampaignContents;
+                CampaignFolders.OnEnterContents();
+                MelonCoroutines.Start(ShowCampaignViewWhenReady(alreadyOnSongPage, true));
+                return;
+            }
+
+            // Already in the view (back from a song, or the story page): the song page rebuilds it.
+            CampaignFolders.OnEnterContents(); // re-applies the difficulty lock
+            if (alreadyOnSongPage) MelonCoroutines.Start(ShowCampaignViewWhenReady(true, false));
+        }
+
+        /// <summary>
+        /// A frame after the redirect: push the view if the song page was already open, else wait
+        /// for the song page to come back and rebuild it. Then, on entering the view, select the
+        /// previous song if it's listed, else the first one (so the right panel and Play are on a
+        /// campaign song).
+        /// </summary>
+        private static IEnumerator ShowCampaignViewWhenReady(bool alreadyOnSongPage, bool selectSong)
+        {
+            yield return null;
+
+            if (alreadyOnSongPage)
+            {
+                if (!InCampaignNav || !VirtualSongList.IsActive) yield break;
+                if (selectSong) VirtualSongList.SetView(BuildView(), 0f, false);
+                else RefreshListInPlace();
+            }
+            else
+            {
+                for (int i = 0; i < 600; i++)
+                {
+                    if (ExScoring.menuState == MenuState.State.SongPage && VirtualSongList.IsActive) break;
+                    yield return null;
+                }
+                yield return null;
+                yield return null;
+            }
+
+            if (!selectSong || !InCampaignContents || !VirtualSongList.IsActive) yield break;
+            if (ExScoring.menuState != MenuState.State.SongPage) yield break;
+
+            var ids = VirtualSongList.CurrentViewSongIDs;
+            if (ids.Count == 0) yield break;
+            string keep = ExScoring.selectedSong;
+            VirtualSongList.SelectInView(!string.IsNullOrEmpty(keep) && VirtualSongList.IndexOf(keep) >= 0 ? keep : ids[0]);
+        }
+
+        /// <summary>Main menu: leave the campaign levels (restores the player's arena and difficulty).</summary>
+        public static void LeaveCampaignNav()
+        {
+            if (InCampaignNav) ResetNav();
+        }
+
         // ── Edit Custom Folders (FolderEditMode builds the rows) ───────────────
 
         private static string folderEditReturnFolder;
@@ -350,6 +479,18 @@ namespace ExScoringMod
             if (ids.Count > 0) VirtualSongList.SelectInView(ids[0]);
         }
 
+        /// <summary>
+        /// The song page's bottom Back button inside a folder level: the same action as that
+        /// level's top row (Back, Add to Playlist's Back, the picker's Cancel, folder editing's Done).
+        /// </summary>
+        public static void BottomBack()
+        {
+            if (level == NavLevel.AddPicker) AddPickerCancel();
+            else if (level == NavLevel.FolderEditPicker) FolderEditMode.CancelPicker();
+            else if (level == NavLevel.FolderEdit) FolderEditMode.Done();
+            else NavBack();
+        }
+
         public static void NavBack()
         {
             MarathonSetup.CancelIfActive();
@@ -357,6 +498,9 @@ namespace ExScoringMod
             if (level == NavLevel.PlaylistContents) { level = NavLevel.PlaylistList; currentPlaylist = null; }
             else if (level == NavLevel.PlaylistList) { level = NavLevel.Root; }
             else if (level == NavLevel.GlobalOptions) { GlobalOptions.HidePanel(); level = NavLevel.Root; SetSongListControlsVisible(true); }
+            else if (level == NavLevel.CampaignContents) { level = NavLevel.CampaignDifficulty; CampaignFolders.OnLeaveContents(); }
+            else if (level == NavLevel.CampaignDifficulty) { level = NavLevel.CampaignList; }
+            else if (level == NavLevel.CampaignList) { level = NavLevel.Root; CampaignFolders.OnExitCampaignNav(); }
             else return;
 
             float restore;
@@ -379,6 +523,8 @@ namespace ExScoringMod
         /// <summary>Force back to Level 0 (e.g. wire to a leave-song-page hook if desired).</summary>
         public static void ResetNav()
         {
+            if (InCampaignNav)
+                CampaignFolders.OnExitCampaignNav(); // restores the player's arena and difficulty
             if (InFolderEdit)
             {
                 FolderEditMode.ClearTransient();
@@ -709,6 +855,9 @@ namespace ExScoringMod
                 case NavLevel.GlobalOptions: return GlobalOptions.BuildView();
                 case NavLevel.FolderEdit: return FolderEditMode.BuildEditView();
                 case NavLevel.FolderEditPicker: return FolderEditMode.BuildPickerView();
+                case NavLevel.CampaignList: return CampaignFolders.BuildListView();
+                case NavLevel.CampaignDifficulty: return CampaignFolders.BuildDifficultyView();
+                case NavLevel.CampaignContents: return CampaignFolders.BuildContentsView();
                 default: return BuildRootView();
             }
         }
@@ -827,8 +976,16 @@ namespace ExScoringMod
             }
 
             string open = SongFolderManager.openFolder;
+            bool campaignsAdded = false;
             foreach (string folder in SongFolderManager.availableFolders)
             {
+                // Campaigns (drill-in like Playlists) sit right above the official Audica folder.
+                if (folder == SongFolderManager.FolderAudica && !campaignsAdded)
+                {
+                    rows.Add(CampaignFolders.BuildRootRow());
+                    campaignsAdded = true;
+                }
+
                 if (folder == SongFolderManager.FolderSongRequestHistory)
                 {
                     if (!hasHistory) continue;
@@ -886,6 +1043,8 @@ namespace ExScoringMod
                             rows.Add(ViewRow.SongRow(id));
                 }
             }
+
+            if (!campaignsAdded) rows.Add(CampaignFolders.BuildRootRow()); // no Audica folder listed
 
             // DIAGNOSTIC: confirm the Playlists row is present at index 0.
             DebugLog.Log($"[FolderRowManager] BuildRootView: {rows.Count} rows; " +

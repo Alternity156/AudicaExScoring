@@ -393,7 +393,9 @@ namespace ExScoringMod
             launchPanelCenterArtistLabel.GetComponent<TextMeshPro>().text = songData.artist;
             launchPanelCenterTitleLabel.GetComponent<TextMeshPro>().text = songData.title;
             // A selected community map shows its name instead of the song's own mapper.
-            launchPanelCenterMapperLabel.GetComponent<TextMeshPro>().text = CommunityMapManager.LaunchPanelMapperText() ?? songData.author;
+            // A campaign song with challenges shows them instead.
+            launchPanelCenterMapperLabel.GetComponent<TextMeshPro>().text =
+                CommunityMapManager.LaunchPanelMapperText() ?? CampaignFolders.LaunchPanelMapperText() ?? songData.author;
             launchPanelCenterTempoLabel.GetComponent<TextMeshPro>().text = $"BPM: {GetTempoString(songData.tempos)}";
             launchPanelCenterTotalTargets.GetComponent<TextMeshPro>().text = GetCueStatsString(stats);
             launchPanelCenterTotalRightHandTargets.GetComponent<TextMeshPro>().text = GetRightHandCueStatsString(stats);
@@ -660,12 +662,17 @@ namespace ExScoringMod
             string[] diffs = new string[] { "ChooseDiff_easy", "ChooseDiff_normal", "ChooseDiff_hard", "ChooseDiff_expert" };
             KataConfig.Difficulty[] difficulties = new KataConfig.Difficulty[] { KataConfig.Difficulty.Easy, KataConfig.Difficulty.Normal, KataConfig.Difficulty.Hard, KataConfig.Difficulty.Expert };
 
+            // Campaign view: only the campaign's difficulty can be picked.
+            KataConfig.Difficulty? campaignDifficulty = CampaignFolders.LockedDifficulty;
+
             for (int i = 0; i < diffs.Length; i++)
             {
                 GameObject button = GameObject.Find(basePath + diffs[i]);
                 if (button == null) continue;
 
-                bool available = SongHasDifficulty(SongDataHolder.I.songData, difficulties[i]);
+                bool available = campaignDifficulty.HasValue
+                    ? difficulties[i] == campaignDifficulty.Value
+                    : SongHasDifficulty(SongDataHolder.I.songData, difficulties[i]);
 
                 Transform buttonChild = button.transform.Find("Button");
                 if (buttonChild != null)
@@ -707,6 +714,19 @@ namespace ExScoringMod
                 {
                     KataConfig.I.mDifficulty = KataConfig.Difficulty.Expert;
                     UpdateDifficultyIndicator(KataConfig.Difficulty.Expert);
+                    RefreshIntensityGraph();
+                }
+                return;
+            }
+
+            // Campaign view: always the campaign's difficulty (the one its stars are awarded on).
+            KataConfig.Difficulty? campaignDifficulty = CampaignFolders.LockedDifficulty;
+            if (campaignDifficulty.HasValue)
+            {
+                if (KataConfig.I.mDifficulty != campaignDifficulty.Value)
+                {
+                    KataConfig.I.mDifficulty = campaignDifficulty.Value;
+                    UpdateDifficultyIndicator(campaignDifficulty.Value);
                     RefreshIntensityGraph();
                 }
                 return;

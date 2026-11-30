@@ -88,6 +88,10 @@ namespace ExScoringMod
                 if (AuthorableBridge.InterceptPlay(__instance))
                     return false;
 
+                // Campaign view: the native Play is about to run, so set the campaign context now
+                // (LaunchPanel.Update then routes to the native challenge page or straight to Launching).
+                CampaignFolders.OnBeforeNativePlay();
+
                 return true;
             }
         }
@@ -482,11 +486,12 @@ namespace ExScoringMod
         {
             public static bool Prefix(GunButton __instance, Vector3 position, Gun gun)
             {
-                // While in the song list's Options level, the song page's bottom Back button
-                // returns to the song list (same as the list's own "Back" row) instead of
-                // going to the main menu. Matched by identity so the buttons cloned from it
-                // (Fast Refresh, Random Song, ...) are unaffected.
-                if (Config.OptionsBackToSongList && FolderRowManager.InGlobalOptions)
+                // Inside any folder level (playlists, Options, campaigns, Add to Playlist, folder
+                // editing), the song page's bottom Back button does what the list's own top row
+                // does (Back / Cancel / Done) instead of going to the main menu. Matched by
+                // identity so the buttons cloned from it (Fast Refresh, Random Song, ...) are
+                // unaffected.
+                if (Config.OptionsBackToSongList && FolderRowManager.InPlaylistNav)
                 {
                     var songBack = GameObject.Find("menu/ShellPage_Song/page/backParent/back");
                     if (songBack != null)
@@ -495,8 +500,8 @@ namespace ExScoringMod
                         Transform backT = songBack.transform;
                         if (t == backT || t.IsChildOf(backT))
                         {
-                            DebugLog.Log("[Options] bottom Back shot while in Options -> returning to song list");
-                            FolderRowManager.NavBack();
+                            DebugLog.Log("[FolderNav] bottom Back shot inside a folder -> going up one level");
+                            FolderRowManager.BottomBack();
                             KataUtil.PlayFMODEvent("event:/shell/button_shatter");
                             return false;
                         }
@@ -507,6 +512,11 @@ namespace ExScoringMod
                 if (parent == null) return true;
                 DifficultySelectButton diffButton = parent.GetComponent<DifficultySelectButton>();
                 if (diffButton == null) return true;
+
+                // Campaign view: the difficulty is the campaign's.
+                KataConfig.Difficulty? campaignDifficulty = CampaignFolders.LockedDifficulty;
+                if (campaignDifficulty.HasValue && diffButton.difficulty != campaignDifficulty.Value)
+                    return false;
 
                 DebugLog.Log($"[ExScoring] GunButtonOnHit: difficulty button hit -> {diffButton.difficulty}");
 
@@ -579,6 +589,9 @@ namespace ExScoringMod
             // so the last "[SelectDiag] OnSelect" line before an exception names the culprit.
             private static void Prefix(SongSelectItem __instance)
             {
+                // The native campaign song list (never reached: its page is redirected) isn't ours.
+                if (CampaignFolders.IsNativeCampaignItem(__instance)) return;
+
                 try
                 {
                     var data = __instance.mSongData;
@@ -610,6 +623,10 @@ namespace ExScoringMod
 
             private static void Postfix(SongSelectItem __instance)
             {
+                // The native campaign song list: native OnSelect went to its campaign launch page,
+                // which must not be overridden by the song page below.
+                if (CampaignFolders.IsNativeCampaignItem(__instance)) return;
+
                 // Native OnSelect completed without throwing.
                 failedSelectSongID = null;
 
@@ -629,6 +646,9 @@ namespace ExScoringMod
                 selectedSong = __instance.mSongData.songID;
                 maxPossibleExScore = GetMaxPossibleExScore(CommunityMapManager.EffectiveSongID(selectedSong), KataConfig.I.GetDifficulty());
                 selectedSongData = __instance.mSongData;
+
+                // Campaign view: remember the campaign song and switch to its tier arena (native behaviour).
+                CampaignFolders.OnSongSelected(__instance.mSongData);
 
                 // Selecting a song while the Song Settings page is open returns to the launch
                 // panel (showing the new song). Must run before anything below looks the launch
@@ -2295,6 +2315,7 @@ namespace ExScoringMod
         {
             private static void Postfix(SongSelect __instance, ref bool extras, ref Il2CppSystem.Collections.Generic.List<string> __result)
             {
+                if (CampaignFolders.IsCampaignSongSelect(__instance)) return; // the native campaign page's list
                 if (deletedSongs.Count > 0)
                 {
                     foreach (var deletedSong in deletedSongs)
@@ -2334,6 +2355,7 @@ namespace ExScoringMod
         {
             private static void Postfix(SongSelect __instance)
             {
+                if (CampaignFolders.IsCampaignSongSelect(__instance)) return; // the native campaign page's list
                 SongListNotification.Setup();
                 PlaylistManager.PopulatePlaylistsSongNames();
                 MelonCoroutines.Start(UpdateLastSongCount());
@@ -2562,6 +2584,7 @@ namespace ExScoringMod
         {
             private static void Postfix(SongSelect __instance)
             {
+                if (CampaignFolders.IsCampaignSongSelect(__instance)) return; // the native campaign page's list
                 FolderRowManager.Rebuild(__instance);
             }
         }

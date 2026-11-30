@@ -95,6 +95,24 @@ namespace ExScoringMod
             public bool? isCommunityMap;
             public string parentSongId;     // the parent's full songID
             public string communityMapName; // file name minus "<parentOriginalSongID>_" and extension
+
+            // Runs played from a campaign (ApiContract v2.66). Null otherwise (left out of the body).
+            public RunCampaignData campaign;
+        }
+
+        /// <summary>
+        /// The campaign a submitted run was played in (ApiContract v2.66): which campaign, on which
+        /// campaign difficulty, and the song's place in it. The run still counts on the song's
+        /// normal leaderboards; this only tags it.
+        /// </summary>
+        public class RunCampaignData
+        {
+            public string source;     // "official" (custom campaigns later)
+            public string name;       // "Audica"
+            public string creator;    // null for the official campaign
+            public string difficulty; // campaign difficulty, same names as RunSubmitData.difficulty
+            public int tierIndex;     // 0-based
+            public int songIndex;     // 0-based, within the tier
         }
 
         /// <summary>

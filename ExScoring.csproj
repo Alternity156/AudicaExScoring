@@ -211,6 +211,7 @@
     <Compile Include="src\AutoRestart.cs" />
     <Compile Include="src\AvatarPreview.cs" />
     <Compile Include="src\Badges.cs" />
+    <Compile Include="src\CampaignFolders.cs" />
     <Compile Include="src\ChainArrow.cs" />
     <Compile Include="src\ChainGraph.cs" />
     <Compile Include="src\ChainSustain.cs" />

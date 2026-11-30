@@ -785,10 +785,10 @@ namespace ExScoringMod
                 OptionsMenuClone.AddRow(goldCommunityMapSongsToggle);
 
                 OptionsMenuFunctions.GetOptionsBackToSongList();
-                var optionsBackToSongListToggle = OptionsMenuClone.CreateToggle(0, "Options Back To Song List",
+                var optionsBackToSongListToggle = OptionsMenuClone.CreateToggle(0, "Back Goes Up a Folder",
                     () => OptionsMenuFunctions.optionsBackToSongList,
                     v => { OptionsMenuFunctions.optionsBackToSongList = v; OptionsMenuFunctions.SetOptionsBackToSongList(v); },
-                    "While in Options, the Back button at the bottom returns to the song list instead of the main menu. Enabled by default.");
+                    "Inside a folder (playlists, Options, campaigns, folder editing), the Back button at the bottom goes back one level like the list's top Back row, instead of going to the main menu. Enabled by default.");
                 OptionsMenuClone.AddRow(optionsBackToSongListToggle);
 
                 var hideScoreDataToggle = OptionsMenuClone.CreateToggle(0, "Hide Score Data",
