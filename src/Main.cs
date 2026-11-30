@@ -154,6 +154,10 @@ namespace ExScoringMod
             deletedDownloadsListPath = Path.Combine(downloadsDirectory, "ExScoring_DeletedFiles");
             CheckFolderDirectories();
 
+            // Custom campaigns (old CustomCampaign files): read them, put reward arenas and guns in
+            // place, and copy earned reward songs to Downloads before they're moved in below.
+            CustomCampaigns.Init();
+
             // Clean up any songs marked for deletion from previous session
             CleanMarkedForDeletion();
 

@@ -122,16 +122,24 @@ namespace ExScoringMod
         /// (nothing found and no download-all running for it).
         /// </summary>
         public static ViewRow? BuildDownloadAllRow(string playlistName, List<string> missingStems)
+            => BuildDownloadAllRow(playlistName, missingStems, () => DownloadAll(playlistName));
+
+        /// <summary>
+        /// The "Download all" row for any list of missing stems (a playlist, a custom campaign),
+        /// keyed by <paramref name="key"/>; shooting it runs <paramref name="onShot"/>. Null when
+        /// there is nothing to download and no download-all running for that key.
+        /// </summary>
+        public static ViewRow? BuildDownloadAllRow(string key, List<string> missingStems, Action onShot)
         {
             Color color = ColorSettings.RowDownloadAll.Value;
 
-            if (DownloadingAll && downloadAllPlaylist == playlistName)
+            if (DownloadingAll && downloadAllPlaylist == key)
                 return ViewRow.ActionRow("Download all", color, null, DownloadAllSubLabel(), DownloadAllActionId);
 
             int count = CountDownloadable(missingStems);
             if (count == 0) return null;
 
-            return ViewRow.ActionRow("Download all", color, () => DownloadAll(playlistName),
+            return ViewRow.ActionRow("Download all", color, onShot,
                 $"{count} song{(count != 1 ? "s" : "")}", DownloadAllActionId);
         }
 
@@ -175,14 +183,21 @@ namespace ExScoringMod
         {
             if (DownloadingAll) return;
             if (PlaylistManager.playlists == null || !PlaylistManager.playlists.ContainsKey(playlistName)) return;
-            MelonCoroutines.Start(DownloadAllCo(playlistName));
+            MelonCoroutines.Start(DownloadAllCo(playlistName, PlaylistNav.GetMissingStems(playlistName)));
         }
 
-        private static IEnumerator DownloadAllCo(string playlistName)
+        /// <summary>"Download all" for a list of stems that isn't a playlist (custom campaigns), keyed by <paramref name="key"/>.</summary>
+        public static void DownloadStems(string key, List<string> missingStems)
+        {
+            if (DownloadingAll || missingStems == null) return;
+            MelonCoroutines.Start(DownloadAllCo(key, missingStems));
+        }
+
+        private static IEnumerator DownloadAllCo(string playlistName, IEnumerable<string> missingStems)
         {
             var stems = new List<string>();
             var songs = new List<Song>();
-            foreach (string stem in PlaylistNav.GetMissingStems(playlistName))
+            foreach (string stem in missingStems)
             {
                 Song s = Find(stem);
                 if (s == null || State(stem).downloading) continue;
@@ -268,9 +283,14 @@ namespace ExScoringMod
             RefreshOpenPlaylist();
         }
 
-        /// <summary>Redraws the list only while a playlist's contents are on screen.</summary>
+        /// <summary>Redraws the list only while a playlist's contents (or a campaign's tiers) are on screen.</summary>
         private static void RefreshOpenPlaylist()
         {
+            if (FolderRowManager.InCampaignContents)
+            {
+                FolderRowManager.RefreshList();
+                return;
+            }
             if (FolderRowManager.CurrentPlaylistContext == null) return;
             if (PlaylistNav.Creating) return; // don't fight the in-row name entry
             FolderRowManager.RefreshList();

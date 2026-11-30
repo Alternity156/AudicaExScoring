@@ -14,7 +14,7 @@ namespace ExScoringMod
     ///
     /// The native campaign menus (campaign select, campaign song list, campaign launch page) are
     /// replaced by three song-list levels driven by FolderRowManager:
-    ///   CampaignList        Back + one row per campaign (official Audica campaign for now)
+    ///   CampaignList        Back + one row per campaign (official Audica, then custom campaigns)
     ///   CampaignDifficulty  Back + one row per difficulty with the native completion percent
     ///   CampaignContents    Back + tier headers, with each open tier's songs under it
     /// Everything the campaign itself does stays native: the difficulty gate, the tier story
@@ -30,13 +30,14 @@ namespace ExScoringMod
     {
         private const string Tag = "[Campaign] ";
 
-        // ── Campaign sources (official only for now; custom campaigns plug in here later) ──
+        // ── Campaign sources: the official campaign, then custom campaigns (CustomCampaigns) ──
         internal sealed class CampaignSource
         {
-            public string id;      // "official"
+            public string id;      // "official" or "custom"
             public string name;    // shown in the list
             public string creator; // null for the official campaign
             public bool official;
+            public CustomCampaigns.Campaign custom; // null for the official campaign
         }
 
         private static readonly CampaignSource OfficialCampaign = new CampaignSource
@@ -47,8 +48,23 @@ namespace ExScoringMod
             official = true
         };
 
-        private static readonly List<CampaignSource> sources = new List<CampaignSource> { OfficialCampaign };
         private static CampaignSource currentSource = OfficialCampaign;
+
+        private static List<CampaignSource> Sources()
+        {
+            var list = new List<CampaignSource> { OfficialCampaign };
+            try
+            {
+                foreach (CustomCampaigns.Campaign c in CustomCampaigns.All) list.Add(c.source);
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "listing custom campaigns failed: " + e.Message);
+            }
+            return list;
+        }
+
+        private static CustomCampaigns.Campaign CurrentCustom => currentSource != null ? currentSource.custom : null;
 
         // ── Colors (reuse the song list's own settings) ───────────────────────
         private static Color RootRowColor => ColorSettings.FolderAudica.Value;
@@ -100,7 +116,7 @@ namespace ExScoringMod
         /// <summary>The "Campaigns" row on the Default root view (above the Audica folder).</summary>
         public static ViewRow BuildRootRow()
         {
-            int count = sources.Count;
+            int count = Sources().Count;
             return ViewRow.ActionRow("Campaigns", RootRowColor, FolderRowManager.EnterCampaignList,
                 $"{count} campaign{(count != 1 ? "s" : "")}");
         }
@@ -111,10 +127,10 @@ namespace ExScoringMod
             var rows = new List<ViewRow>();
             rows.Add(ViewRow.ActionRow("Back", PlaylistNav.BackColor, FolderRowManager.NavBack));
 
-            foreach (CampaignSource src in sources)
+            foreach (CampaignSource src in Sources())
             {
                 CampaignSource captured = src;
-                string sub = src.official ? "Official campaign" : (string.IsNullOrEmpty(src.creator) ? "Custom campaign" : "by " + src.creator);
+                string sub = src.official ? "Official campaign" : CustomCampaigns.ListSubLabel(src.custom);
                 rows.Add(ViewRow.ActionRow(src.name, EntryColor, () => OnCampaignShot(captured), sub));
             }
             return rows;
@@ -130,13 +146,16 @@ namespace ExScoringMod
             CampaignStructure cs = CampaignStructure.I;
             if (cs == null) return rows;
 
+            CustomCampaigns.Campaign custom = CurrentCustom;
             for (int d = 0; d < 4; d++)
             {
                 var diff = (KataConfig.Difficulty)d;
+                // Custom campaigns: only difficulties every song has a chart for, and no gate.
+                if (custom != null && !custom.hasDifficulty[d]) continue;
                 CampaignStructure.Campaign camp = SafeGetCampaign(diff);
                 if (camp == null) continue;
 
-                bool locked = IsDifficultyLocked(diff);
+                bool locked = custom == null && IsDifficultyLocked(diff);
                 int pct = CompletionPercent(camp);
                 string sub = locked ? $"Locked · {pct}% complete" : $"{pct}% complete";
                 rows.Add(ViewRow.ActionRow(DiffName(diff), EntryColor, () => OnDifficultyShot(diff), sub));
@@ -162,6 +181,23 @@ namespace ExScoringMod
             if (camp == null || camp.tiers == null) return rows;
 
             var songList = SongList.I;
+            CustomCampaigns.Campaign custom = CurrentCustom;
+            if (custom != null)
+            {
+                // Songs downloaded or unlocked since the swap get their real IDs.
+                CustomCampaigns.SyncInjectedSongIds();
+
+                // Missing songs of every tier (locked ones too) can be downloaded from Maudica.
+                List<string> missingStems = CustomCampaigns.MissingDownloadStems(custom);
+                if (missingStems.Count > 0)
+                {
+                    PlaylistDownloadManager.EnsureLookups(missingStems);
+                    string downloadKey = "campaign:" + custom.key;
+                    ViewRow? downloadAll = PlaylistDownloadManager.BuildDownloadAllRow(downloadKey, missingStems,
+                        () => PlaylistDownloadManager.DownloadStems(downloadKey, CustomCampaigns.MissingDownloadStems(custom)));
+                    if (downloadAll.HasValue) rows.Add(downloadAll.Value);
+                }
+            }
             for (int t = 0; t < camp.tiers.Length; t++)
             {
                 CampaignStructure.CampaignTier tier = camp.tiers[t];
@@ -191,7 +227,23 @@ namespace ExScoringMod
                 {
                     CampaignStructure.CampaignSong song = tier.songs[s];
                     if (song == null || string.IsNullOrEmpty(song.songID)) continue;
-                    if (songList == null || songList.GetSong(song.songID) == null) continue; // not installed
+                    if (songList == null || songList.GetSong(song.songID) == null)
+                    {
+                        // Not installed. Custom campaigns show it (missing, or a reward not earned yet).
+                        CustomCampaigns.Song cs2 = custom != null ? CustomCampaigns.FindSong(custom, t, s) : null;
+                        if (cs2 != null && cs2.rewardFrom == null)
+                        {
+                            // On Maudica: the same downloadable row as a playlist's missing song.
+                            rows.Add(PlaylistDownloadManager.BuildMissingRow(Path.GetFileNameWithoutExtension(cs2.fileName)));
+                        }
+                        else if (cs2 != null)
+                        {
+                            string missingTitle, missingSub;
+                            CustomCampaigns.MissingRowText(cs2, out missingTitle, out missingSub);
+                            rows.Add(ViewRow.DisabledRow(missingTitle, LockedTierColor, missingSub));
+                        }
+                        continue;
+                    }
 
                     ViewRow row = ViewRow.SongRow(song.songID);
                     row.campaignLine = SongLine(song);
@@ -226,6 +278,20 @@ namespace ExScoringMod
         private static void OnCampaignShot(CampaignSource src)
         {
             currentSource = src ?? OfficialCampaign;
+            // A custom campaign's tiers go into CampaignStructure for as long as it's picked.
+            if (currentSource.custom != null)
+            {
+                if (!CustomCampaigns.Inject(currentSource.custom))
+                {
+                    DebugLog.Log(Tag + "couldn't open " + currentSource.name);
+                    currentSource = OfficialCampaign;
+                    return;
+                }
+            }
+            else
+            {
+                CustomCampaigns.Restore();
+            }
             FolderRowManager.EnterCampaignDifficulty();
         }
 
@@ -241,7 +307,8 @@ namespace ExScoringMod
 
             try
             {
-                if (IsDifficultyLocked(diff))
+                bool custom = CurrentCustom != null;
+                if (!custom && IsDifficultyLocked(diff))
                 {
                     if (panel == null)
                     {
@@ -257,9 +324,10 @@ namespace ExScoringMod
                     return;
                 }
 
-                if (panel != null && InvokeSelect(panel, diff)) return;
+                // Custom campaigns skip the native Select (its gate checks official progress).
+                if (!custom && panel != null && InvokeSelect(panel, diff)) return;
 
-                // Fallback: the same steps as the native Select, without the gate.
+                // Same steps as the native Select, without the gate.
                 CampaignStructure cs = CampaignStructure.I;
                 if (cs == null) return;
                 cs.mCurrentCampaignDifficulty = diff;
@@ -425,8 +493,31 @@ namespace ExScoringMod
         public static void OnExitCampaignNav()
         {
             OnLeaveContents();
+            CustomCampaigns.Restore();
+            currentSource = OfficialCampaign;
             sessionActive = false;
             pendingContentsScroll = null;
+        }
+
+        /// <summary>
+        /// AuthorableBridge: true when the song about to launch is a custom campaign song with
+        /// AllowAuthorableModifiers off (its modifiers aren't loaded for that play).
+        /// </summary>
+        public static bool BlocksAuthorableModifiers()
+        {
+            try
+            {
+                CustomCampaigns.Campaign custom = CurrentCustom;
+                if (custom == null || !FolderRowManager.InCampaignContents) return false;
+                CampaignStructure.CampaignSong song = CurrentSelection();
+                if (song == null || song.tier == null) return false;
+                CustomCampaigns.Song s = CustomCampaigns.FindSong(custom, song.tier.tierIndex, song.songIndex);
+                return s != null && !s.allowAuthorableModifiers;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>Scroll to push when the campaign view is entered (the difficulty list's), consumed once.</summary>
@@ -487,6 +578,7 @@ namespace ExScoringMod
                     Disarm();
                     ForceQuickplay();
                     state = MenuState.State.SongPage;
+                    CustomCampaigns.ProcessPendingSongs(); // reward songs earned during the song
                     FolderRowManager.ShowCampaignContents(TakePendingContentsScroll());
                     return;
 
@@ -508,6 +600,8 @@ namespace ExScoringMod
                     difficultyGateOpen = false;
                     Disarm();
                     FolderRowManager.LeaveCampaignNav();
+                    CustomCampaigns.Restore();
+                    CustomCampaigns.ProcessPendingSongs();
                     RestoreArenaFromFileOnce();
                     return;
 
@@ -566,28 +660,58 @@ namespace ExScoringMod
         //  Arena save / restore
         // ══════════════════════════════════════════════════════════════════════
 
-        /// <summary>Saves the player's arena before the first campaign switch of a campaign session.</summary>
+        /// <summary>
+        /// Saves the player's arena before the first campaign switch of a campaign session. For a
+        /// custom campaign the switch itself is replaced: the tier's arena comes from the campaign
+        /// file (as CustomCampaign), switched without the native transition.
+        /// </summary>
         [HarmonyPatch(typeof(CampaignStructure), "SwitchToTierEnvironment",
             new Type[] { typeof(CampaignStructure.CampaignTier), typeof(bool) })]
         private static class SwitchToTierEnvironmentSavePatch
         {
-            private static void Prefix()
+            private static bool Prefix(CampaignStructure.CampaignTier tier)
             {
-                if (!sessionActive || savedArena != null) return;
+                SaveArenaOnce();
+                if (!CustomCampaigns.IsInjected) return true;
                 try
                 {
-                    string current = PlayerPreferences.I != null && PlayerPreferences.I.Environment != null
-                        ? PlayerPreferences.I.Environment.Get() : null;
-                    if (string.IsNullOrEmpty(current)) return;
-                    savedArena = current;
-                    WriteSavedArenaFile(current);
-                    DebugLog.Log(Tag + "saved the player's arena: " + current);
+                    string arena = CustomCampaigns.TierArena(tier);
+                    if (arena != null) SwitchArenaTo(arena);
                 }
                 catch (Exception e)
                 {
-                    DebugLog.Log(Tag + "saving the arena failed: " + e.Message);
+                    DebugLog.Log(Tag + "custom tier arena switch failed: " + e.Message);
                 }
+                return false;
             }
+        }
+
+        private static void SaveArenaOnce()
+        {
+            if (!sessionActive || savedArena != null) return;
+            try
+            {
+                string current = PlayerPreferences.I != null && PlayerPreferences.I.Environment != null
+                    ? PlayerPreferences.I.Environment.Get() : null;
+                if (string.IsNullOrEmpty(current)) return;
+                savedArena = current;
+                WriteSavedArenaFile(current);
+                DebugLog.Log(Tag + "saved the player's arena: " + current);
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "saving the arena failed: " + e.Message);
+            }
+        }
+
+        private static void SwitchArenaTo(string target)
+        {
+            PlayerPreferences prefs = PlayerPreferences.I;
+            if (prefs == null || prefs.Environment == null || string.IsNullOrEmpty(target)) return;
+            if (prefs.Environment.Get() == target) return;
+            prefs.Environment.Set(target);
+            if (EnvironmentLoader.I != null) EnvironmentLoader.I.SwitchEnvironment();
+            DebugLog.Log(Tag + "switched to the tier arena: " + target);
         }
 
         private static void RestoreArena()

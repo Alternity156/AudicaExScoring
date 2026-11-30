@@ -334,11 +334,15 @@ namespace ExScoringMod
                 while (IsSwitching() && Time.unscaledTime < deadline) yield return null;
                 if (PrepareCancelled(panel, seq, startState)) { AbortPrepare(seq); yield break; }
 
-                if (!string.IsNullOrEmpty(path))
+                // Custom campaign songs with AllowAuthorableModifiers off play without them.
+                bool blocked = CampaignFolders.BlocksAuthorableModifiers();
+                if (blocked)
+                    DebugLog.Log(Tag + "custom campaign song with AllowAuthorableModifiers off: not loading its modifiers.");
+                else if (!string.IsNullOrEmpty(path))
                     DoLoad(path, false);
 
                 deadline = Time.unscaledTime + LoadTimeout;
-                while ((!GetLoaded() || IsSwitching()) && Time.unscaledTime < deadline) yield return null;
+                while (!blocked && (!GetLoaded() || IsSwitching()) && Time.unscaledTime < deadline) yield return null;
                 if (Time.unscaledTime >= deadline)
                     DebugLog.Log(Tag + "timed out waiting for modifiers/arena; launching anyway.");
                 if (PrepareCancelled(panel, seq, startState)) { AbortPrepare(seq); yield break; }
