@@ -3,18 +3,25 @@ using MelonLoader;
 using System;
 using System.Collections.Generic;
 using System.Text;
+using UnhollowerBaseLib;
 using UnityEngine;
 
 namespace ExScoringMod
 {
     /// <summary>
-    /// Diagnostic for the "player teleports in front of the platform in menus" bug.
+    /// Diagnostic and fix for the "player teleports in front of the platform in menus" bug.
     ///
     /// PlayerCorral.Recenter (Ghidra, 2026-11-22):
     ///     cameraRig.position = (rig.x - head.x, rig.y, rig.z - head.z)
     /// i.e. it puts the head at world X/Z 0. Nothing but PlayerCorral.Update calls it, and nothing
     /// in the game calls InputTracking.Recenter. A joystick click fixes the bug, so the problem is
     /// an X/Z offset between the head and world 0 that appears by itself.
+    ///
+    /// Found 2026-11-30 (see claude/Menu-Teleport-Findings.md): the rig hierarchy is
+    /// OVRPlayerController > OVRCameraRig [cameraRig] > TrackingSpace > CenterEyeAnchor [head], and
+    /// the jump is OVRPlayerController itself being shoved (up 0.32 m, then 3.4 m forward, in two
+    /// frames): the look of a CharacterController pushing itself out of a solid collider that
+    /// overlapped its capsule. Recenter only compensates through the rig, so the offset stays.
     ///
     /// Every frame (from a PlayerCorral.Update postfix) this samples every transform from
     /// PlayerCorral.head up to the scene root, plus cameraRig's own parents if it isn't one of
@@ -27,11 +34,22 @@ namespace ExScoringMod
     ///  - "GROUND": the environment platform moved in the world (the environment moved, not you).
     ///  - "RECENTER": every PlayerCorral.Recenter call, with the rig and head before and after,
     ///    and whether it came from inside PlayerCorral.Update.
-    ///  - F7: dumps the current chain on demand.
+    ///  - "PUSHED": the rig's top transform (OVRPlayerController) left its pinned pose. Logs every
+    ///    collider overlapping its CharacterController capsule on the last frame before the push,
+    ///    at the pushed pose, and back at the pinned pose, then puts it back (PinPlayerController).
+    ///    A collider that keeps pushing every frame is logged at most every PushLogSeconds, with a
+    ///    count of the pushes in between.
+    ///  - F7: dumps the current chain, the pin and what overlaps the capsule on demand.
+    ///
+    /// Pin: the rig's top transform is captured when the chain is built (it never moves in normal
+    /// play) and restored from the PlayerCorral.Update postfix and from LateTick (Main.OnLateUpdate),
+    /// so a push is undone before the frame renders. The game never needs it to move, so this is on
+    /// everywhere, songs included. PlayerCorral.Recenter moves cameraRig, not this, so the joystick
+    /// click still works.
     ///
     /// Logs through MelonLogger.Log directly, prefixed [RigJump], so it shows even with
     /// Options > Debug > Enable Logs off. It only writes on events, never every frame.
-    /// Runs everywhere (songs included); every line carries the menu state.
+    /// Every line carries the menu state.
     /// </summary>
     internal static class RigJumpWatcher
     {
@@ -40,6 +58,13 @@ namespace ExScoringMod
         private const float StaticTurnDegrees = 1f;    // any other transform's local rotation
         private const float GroundMoveMeters = 0.01f;
         private const float GroundLookupSeconds = 2f;
+
+        private const bool PinPlayerController = true; // false: log pushes but leave the controller where it went
+        private const float PinMoveMeters = 0.001f;
+        private const float PinTurnDegrees = 0.05f;
+        private const float PushLogSeconds = 2f;
+        private const float OverlapMargin = 0.05f;     // m added to the capsule radius, to catch near misses
+        private const float FallbackRadius = 0.5f;     // no CharacterController found: a sphere this size
 
         private sealed class Node
         {
@@ -80,6 +105,17 @@ namespace ExScoringMod
         private static Vector3 recenterRigBefore;
         private static Vector3 recenterHeadBefore;
 
+        // Pin of the rig's top transform (OVRPlayerController).
+        private static Transform pinT;
+        private static string pinName = "?";
+        private static Vector3 pinLocalPos;
+        private static Quaternion pinLocalRot;
+        private static CharacterController pinCC;
+        private static readonly List<Collider> lastFrameOverlaps = new List<Collider>(); // at the pinned pose, last LateTick
+        private static int lastOverlapFrame = -1;
+        private static int pushesSinceLog;
+        private static float lastPushLog = -100f;
+
         // ── Hooks ────────────────────────────────────────────────────────────
 
         [HarmonyPatch(typeof(PlayerCorral), "Update")]
@@ -95,6 +131,7 @@ namespace ExScoringMod
                 inCorralUpdate = false;
                 try
                 {
+                    CheckPin("PlayerCorral.Update");
                     Sample(__instance);
                 }
                 catch (Exception ex)
@@ -146,6 +183,215 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>Called from Main.OnLateUpdate: undoes a push before the frame renders, and remembers what overlaps the capsule.</summary>
+        public static void LateTick()
+        {
+            try
+            {
+                CheckPin("LateUpdate");
+                if (pinT != null && Time.frameCount != lastOverlapFrame)
+                {
+                    lastOverlapFrame = Time.frameCount;
+                    Overlaps(lastFrameOverlaps);
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Log($"[RigJump] late tick failed: {ex.Message}");
+            }
+        }
+
+        // ── Pin ──────────────────────────────────────────────────────────────
+
+        /// <summary>The rig's scene-root ancestor, captured as it is now. Nothing to pin when the rig is itself the root.</summary>
+        private static void SetUpPin(Transform rig)
+        {
+            pinT = null;
+            pinCC = null;
+            lastFrameOverlaps.Clear();
+            lastOverlapFrame = -1;
+
+            Transform top = rig;
+            while (top.parent != null) top = top.parent;
+            if (top.Pointer == rig.Pointer)
+            {
+                MelonLogger.Log("[RigJump] cameraRig is a scene root, nothing above it to pin");
+                return;
+            }
+
+            pinT = top;
+            pinName = top.gameObject != null ? top.gameObject.name : "?";
+            pinLocalPos = top.localPosition;
+            pinLocalRot = top.localRotation;
+            pinCC = top.GetComponentInChildren<CharacterController>(true);
+
+            MelonLogger.Log($"[RigJump] {(PinPlayerController ? "pinning" : "watching (pin off)")} '{pinName}' at local {F(pinLocalPos)} rot {F(pinLocalRot.eulerAngles)}" +
+                            $" | layer {LayerText(top.gameObject.layer)}" +
+                            $" | {CharacterControllerText()}" +
+                            $" | components: {ComponentsText(top)}");
+        }
+
+        /// <summary>When the pinned transform left its pose: log what it overlaps, then put it back.</summary>
+        private static void CheckPin(string where)
+        {
+            if (pinT == null) return;
+
+            Vector3 local = pinT.localPosition;
+            Quaternion rot = pinT.localRotation;
+            float moved = (local - pinLocalPos).magnitude;
+            float turned = Quaternion.Angle(rot, pinLocalRot);
+            if (moved <= PinMoveMeters && turned <= PinTurnDegrees) return;
+
+            pushesSinceLog++;
+            float now = Time.unscaledTime;
+            bool logNow = now - lastPushLog >= PushLogSeconds;
+
+            string before = null;
+            string pushed = null;
+            Vector3 worldPushed = pinT.position;
+            if (logNow)
+            {
+                before = Describe(lastFrameOverlaps, lastOverlapFrame);
+                var list = new List<Collider>();
+                Overlaps(list);
+                pushed = Describe(list, Time.frameCount);
+            }
+
+            if (PinPlayerController)
+            {
+                pinT.localPosition = pinLocalPos;
+                pinT.localRotation = pinLocalRot;
+            }
+
+            if (!logNow) return;
+
+            var atPin = new List<Collider>();
+            Overlaps(atPin);
+            string pinned = Describe(atPin, Time.frameCount);
+
+            eventCount++;
+            int count = pushesSinceLog;
+            pushesSinceLog = 0;
+            lastPushLog = now;
+            MelonLogger.Log($"[RigJump] #{eventCount} PUSHED '{pinName}' seen from {where} {Header()}{RecenterNote(Time.frameCount)}" +
+                            $" | local {F(pinLocalPos)} -> {F(local)} (delta {F(local - pinLocalPos)}, {moved:F3} m, turned {turned:F1} deg)" +
+                            $" | world now {F(worldPushed)}" +
+                            $" | {(PinPlayerController ? "restored" : "NOT restored (pin off)")}" +
+                            $" | pushes since last log {count}" +
+                            $" | {CharacterControllerText()}" +
+                            $"\n  overlapping the capsule, last frame before (frame {lastOverlapFrame}, pinned pose):\n{before}" +
+                            $"\n  overlapping at the pushed pose:\n{pushed}" +
+                            $"\n  overlapping back at the pinned pose:\n{pinned}" +
+                            $"\n{DumpChain()}");
+
+            if (!PinPlayerController)
+            {
+                // Leave it where it went; watch from there.
+                pinLocalPos = local;
+                pinLocalRot = rot;
+            }
+        }
+
+        /// <summary>Every collider in or near the CharacterController's capsule (or a sphere at the pinned transform), the controller's own excluded.</summary>
+        private static void Overlaps(List<Collider> into)
+        {
+            into.Clear();
+            if (pinT == null) return;
+
+            Il2CppReferenceArray<Collider> hits;
+            if (pinCC != null)
+            {
+                Transform t = pinCC.transform;
+                Vector3 s = t.lossyScale;
+                float r = pinCC.radius * Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.z)) + pinCC.skinWidth + OverlapMargin;
+                float half = Mathf.Max(pinCC.height * 0.5f * Mathf.Abs(s.y) - r, 0f);
+                Vector3 c = t.TransformPoint(pinCC.center);
+                Vector3 up = t.up;
+                hits = Physics.OverlapCapsule(c + up * half, c - up * half, r, ~0, QueryTriggerInteraction.Collide);
+            }
+            else
+            {
+                hits = Physics.OverlapSphere(pinT.position, FallbackRadius, ~0, QueryTriggerInteraction.Collide);
+            }
+            if (hits == null) return;
+
+            IntPtr own = pinCC != null ? pinCC.Pointer : IntPtr.Zero;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider c = hits[i];
+                if (c == null || c.Pointer == own) continue;
+                into.Add(c);
+            }
+        }
+
+        private static string Describe(List<Collider> colliders, int frame)
+        {
+            if (frame < 0) return "    (none recorded yet)";
+            if (colliders.Count == 0) return "    (nothing)";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < colliders.Count; i++)
+            {
+                Collider c = colliders[i];
+                if (c == null) { sb.Append("    - (destroyed since)\n"); continue; }
+                string type = "?";
+                try { type = c.GetIl2CppType().Name; } catch { }
+                Bounds b = c.bounds;
+                Rigidbody rb = c.attachedRigidbody;
+                string rbText = rb != null
+                    ? $"rigidbody '{rb.gameObject.name}' {(rb.isKinematic ? "kinematic" : "dynamic")}"
+                    : "no rigidbody";
+                sb.Append($"    - '{PathOf(c.transform)}' {type} layer {LayerText(c.gameObject.layer)}" +
+                          $"{(c.isTrigger ? " TRIGGER" : "")}{(c.enabled ? "" : " disabled")}" +
+                          $" | bounds center {F(b.center)} size {F(b.size)} | {rbText}\n");
+            }
+            return sb.ToString().TrimEnd('\n');
+        }
+
+        private static string CharacterControllerText()
+        {
+            if (pinCC == null) return "no CharacterController under it";
+            return $"CharacterController on '{pinCC.gameObject.name}' {(pinCC.enabled ? "enabled" : "disabled")}" +
+                   $", layer {LayerText(pinCC.gameObject.layer)}, radius {pinCC.radius:F3}, height {pinCC.height:F3}" +
+                   $", center {F(pinCC.center)}, skin {pinCC.skinWidth:F3}, step {pinCC.stepOffset:F3}" +
+                   $", grounded {pinCC.isGrounded}, velocity {F(pinCC.velocity)}";
+        }
+
+        private static string ComponentsText(Transform t)
+        {
+            StringBuilder sb = new StringBuilder();
+            var comps = t.GetComponents<Component>();
+            for (int i = 0; i < comps.Length; i++)
+            {
+                Component c = comps[i];
+                if (c == null) continue;
+                string name = "?";
+                try { name = c.GetIl2CppType().Name; } catch { }
+                Behaviour b = c.TryCast<Behaviour>();
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(name);
+                if (b != null && !b.enabled) sb.Append(" (disabled)");
+            }
+            return sb.Length > 0 ? sb.ToString() : "none";
+        }
+
+        private static string LayerText(int layer)
+        {
+            string name = LayerMask.LayerToName(layer);
+            return string.IsNullOrEmpty(name) ? layer.ToString() : $"{layer} '{name}'";
+        }
+
+        private static string PathOf(Transform t)
+        {
+            StringBuilder sb = new StringBuilder();
+            int guard = 0;
+            for (Transform p = t; p != null && guard < 32; p = p.parent, guard++)
+            {
+                string n = p.gameObject != null ? p.gameObject.name : "?";
+                sb.Insert(0, sb.Length > 0 ? n + "/" : n);
+            }
+            return sb.ToString();
+        }
+
         // ── Sampling ─────────────────────────────────────────────────────────
 
         private static void Sample(PlayerCorral corral)
@@ -167,6 +413,7 @@ namespace ExScoringMod
                 haveSample = false;
                 MelonLogger.Log($"[RigJump] {(first ? "watching" : "hierarchy changed, now watching")} {Header()}" +
                                 $" | ranges gameplay {corral.rangeGameplay} shell {corral.rangeShell}\n{DumpChain()}");
+                SetUpPin(rig);
             }
 
             SampleGround();
@@ -237,9 +484,13 @@ namespace ExScoringMod
 
             if (Input.GetKeyDown(KeyCode.F7))
             {
+                var now = new List<Collider>();
+                Overlaps(now);
                 MelonLogger.Log($"[RigJump] F7 dump {Header()} | head XZ from 0: {XZ(headNode.WorldPos):F3}" +
                                 $" | ranges gameplay {corral.rangeGameplay} shell {corral.rangeShell}" +
-                                $" | ground {(ground != null ? F(ground.position) : "none")}\n{DumpChain()}");
+                                $" | ground {(ground != null ? F(ground.position) : "none")}" +
+                                $" | pin '{pinName}' {(pinT != null ? F(pinLocalPos) : "none")} | {CharacterControllerText()}" +
+                                $"\n  overlapping the capsule now:\n{Describe(now, frame)}\n{DumpChain()}");
             }
         }
 
