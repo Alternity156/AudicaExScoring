@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using TMPro;
+using UnhollowerRuntimeLib;
 using UnityEngine;
 
 namespace ExScoringMod
@@ -628,30 +629,117 @@ namespace ExScoringMod
             }
         }
 
+        // The native label's font and material, cached the first time they are found, so text made
+        // while the Main page is hidden (song select, Online Play, after a song) still gets them.
+        private static TMP_FontAsset cachedFont;
+        private static Material cachedFontMaterial;
+        private static float nextFontScan;
+        private const float FontScanIntervalSeconds = 2f;
+
+        /// <summary>
+        /// The font and material of the native Main page label (TemplateTextPath). GameObject.Find
+        /// only sees active objects, so this also looks under the "menu" root with Transform.Find
+        /// (which sees inactive children) and, at most every 2 s, through every loaded TextMeshPro.
+        /// Cached once found. False while none is loaded.
+        /// </summary>
+        internal static bool TryGetGameFont(out TMP_FontAsset font, out Material material)
+        {
+            if (cachedFont == null || cachedFontMaterial == null)
+            {
+                cachedFont = null;
+                cachedFontMaterial = null;
+                try
+                {
+                    TextMeshPro template = FindTemplateText();
+                    if (template != null && template.font != null && template.fontSharedMaterial != null)
+                    {
+                        cachedFont = template.font;
+                        cachedFontMaterial = template.fontSharedMaterial;
+                        DebugLog.Log($"[LobbyPanel] game font found: {cachedFont.name} from {template.gameObject.name}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLog.Log("[LobbyPanel] looking for the game font failed: " + ex.Message);
+                }
+            }
+
+            font = cachedFont;
+            material = cachedFontMaterial;
+            return font != null && material != null;
+        }
+
+        private static TextMeshPro FindTemplateText()
+        {
+            // Active: the quick way.
+            GameObject source = GameObject.Find(TemplateTextPath);
+            TextMeshPro found = source != null ? source.GetComponentInChildren<TextMeshPro>(true) : null;
+            if (found != null) return found;
+
+            // Main page hidden but the menu root active: Transform.Find sees inactive children.
+            int slash = TemplateTextPath.IndexOf('/');
+            GameObject menuRoot = GameObject.Find(TemplateTextPath.Substring(0, slash));
+            if (menuRoot != null)
+            {
+                Transform child = menuRoot.transform.Find(TemplateTextPath.Substring(slash + 1));
+                found = child != null ? child.GetComponentInChildren<TextMeshPro>(true) : null;
+                if (found != null) return found;
+            }
+
+            // Menu root inactive too (e.g. in a song): scan every loaded TextMeshPro, throttled.
+            if (Time.unscaledTime < nextFontScan) return null;
+            nextFontScan = Time.unscaledTime + FontScanIntervalSeconds;
+            foreach (UnityEngine.Object o in Resources.FindObjectsOfTypeAll(Il2CppType.Of<TextMeshPro>()))
+            {
+                TextMeshPro tmp = o != null ? o.TryCast<TextMeshPro>() : null;
+                if (tmp != null && IsUnderTemplate(tmp.transform)) return tmp;
+            }
+            return null;
+        }
+
+        /// <summary>Whether t is the template object or under it (its path ends at TemplateTextPath).</summary>
+        private static bool IsUnderTemplate(Transform t)
+        {
+            string[] names = TemplateTextPath.Split('/');
+            for (Transform cur = t; cur != null; cur = cur.parent)
+            {
+                if (cur.name != names[names.Length - 1]) continue;
+                Transform walk = cur;
+                int i = names.Length - 1;
+                while (walk != null && i >= 0 && walk.name == names[i])
+                {
+                    walk = walk.parent;
+                    i--;
+                }
+                if (i < 0) return true; // the whole path matched
+            }
+            return false;
+        }
+
         /// <summary>
         /// The default TextMeshPro material came out dim in game. Copies the font and material of a
-        /// native Main page label instead (the Main page is where the panel usually first appears);
-        /// keeps the default when none is around (e.g. created mid-song after a reconnect).
+        /// native Main page label instead (TryGetGameFont, which also works while the Main page is
+        /// hidden); keeps the default when none is loaded. Returns whether the game font was applied.
         /// </summary>
-        internal static void ApplyGameFont(TextMeshPro target)
+        internal static bool ApplyGameFont(TextMeshPro target)
         {
             try
             {
-                GameObject source = GameObject.Find(TemplateTextPath);
-                TextMeshPro template = source != null ? source.GetComponentInChildren<TextMeshPro>(true) : null;
-                if (template == null || template.font == null)
+                if (target == null) return false;
+                if (!TryGetGameFont(out TMP_FontAsset font, out Material material))
                 {
                     DebugLog.Log("[LobbyPanel] no native label to copy the font from, keeping the default");
-                    return;
+                    return false;
                 }
 
-                target.font = template.font;
-                target.fontSharedMaterial = template.fontSharedMaterial;
-                DebugLog.Log($"[LobbyPanel] using font {template.font.name} from {template.gameObject.name}");
+                target.font = font;
+                target.fontSharedMaterial = material;
+                return true;
             }
             catch (Exception ex)
             {
                 DebugLog.Log("[LobbyPanel] couldn't copy the game font: " + ex.Message);
+                return false;
             }
         }
 

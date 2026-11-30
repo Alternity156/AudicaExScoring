@@ -425,8 +425,7 @@ namespace ExScoringMod
         private const int SharedNameLayer = 0;           // Default: both, when only one label is shown
         private const string SpectatorCamName = "SpectatorCam";
         private const float SpectatorCheckSeconds = 0.5f;
-        // A native label whose font and material render well in this game (as LobbyPanel).
-        private const string NameFontSourcePath = "menu/ShellPage_Main/page/ShellPanel_Left";
+        // The name labels' font comes from LobbyPanel.TryGetGameFont (the Main page's ShellPanel_Left label).
 
         // Grid spot of each seat (index = seat, spot number = seat + 1), in units of SpotSpacing:
         // x = right, y = forward.
@@ -809,6 +808,8 @@ namespace ExScoringMod
             /// <summary>Faces SpectatorCam, layer 15; only shown in its third-person modes.</summary>
             public TextMeshPro NameSpectator;
             public string AppliedName;
+            /// <summary>Whether the name labels have the game's font (false: retried in UpdateNames).</summary>
+            public bool NameFontApplied;
 
             // TorsoTrack state, in the sender's space.
             public bool BodyInit;
@@ -2319,6 +2320,16 @@ namespace ExScoringMod
         {
             if (remote.NameHeadset == null) return;
 
+            // Built while the game font wasn't loaded (it used to need the Main page showing):
+            // switch to it as soon as it is, instead of waiting for a rebuild.
+            if (!remote.NameFontApplied && LobbyPanel.TryGetGameFont(out _, out _))
+            {
+                bool headset = ReapplyNameFont(remote.NameHeadset, remote.OwnedMaterials);
+                bool spectator = ReapplyNameFont(remote.NameSpectator, remote.OwnedMaterials);
+                remote.NameFontApplied = headset && spectator;
+                if (remote.NameFontApplied) Log($"{remote.UserId}: name labels switched to the game font");
+            }
+
             string name = player != null ? (player.nickname ?? "").Trim() : "";
             if (name != remote.AppliedName)
             {
@@ -2386,20 +2397,45 @@ namespace ExScoringMod
             }
         }
 
-        /// <summary>The default TextMeshPro material is dim in game; copies a native label's (as LobbyPanel).</summary>
+        /// <summary>The default TextMeshPro material is dim in game; copies a native label's (LobbyPanel's cached one).</summary>
         private static void ApplyNameFont(TextMeshPro target)
         {
+            LobbyPanel.ApplyGameFont(target); // keeps the default when none is loaded; retried in UpdateNames
+        }
+
+        /// <summary>Whether the label already uses the game font (a missing label counts as done).</summary>
+        private static bool HasGameFont(TextMeshPro label)
+        {
+            if (label == null) return true;
+            return LobbyPanel.TryGetGameFont(out TMP_FontAsset font, out _) && label.font == font;
+        }
+
+        /// <summary>
+        /// Switches a label made with the default font to the game font: a new outlined material
+        /// instance replaces (and destroys) the old one in owned. True once the label has it.
+        /// </summary>
+        private static bool ReapplyNameFont(TextMeshPro label, List<Material> owned)
+        {
+            if (label == null) return true;
             try
             {
-                GameObject source = GameObject.Find(NameFontSourcePath);
-                TextMeshPro template = source != null ? source.GetComponentInChildren<TextMeshPro>(true) : null;
-                if (template == null || template.font == null) return; // keep the default
-                target.font = template.font;
-                target.fontSharedMaterial = template.fontSharedMaterial;
+                if (!LobbyPanel.TryGetGameFont(out TMP_FontAsset font, out Material material)) return false;
+                if (label.font == font) return true;
+
+                Material old = label.fontSharedMaterial; // this label's own instance, from CreateNameLabel
+                label.font = font;
+                label.fontSharedMaterial = material;
+                Material mat = label.fontMaterial; // a new instance, so the outline stays off the shared one
+                if (mat != null) owned.Add(mat);
+                label.outlineWidth = NameOutlineWidth;
+                label.outlineColor = Color.black;
+                if (old != null && old != mat && owned.Remove(old)) UnityEngine.Object.Destroy(old);
+                return true;
             }
             catch (Exception ex)
             {
-                Log($"couldn't copy the game font for name labels: {ex.Message}");
+                Log($"switching a name label to the game font failed: {ex.Message}");
+                return true; // don't retry every frame
             }
         }
 
@@ -4215,6 +4251,7 @@ namespace ExScoringMod
                 remote.NameHeadset = CreateNameLabel(root, "NameHeadset", remote.OwnedMaterials);
                 remote.NameSpectator = CreateNameLabel(root, "NameSpectator", remote.OwnedMaterials);
                 remote.AppliedName = null;
+                remote.NameFontApplied = HasGameFont(remote.NameHeadset) && HasGameFont(remote.NameSpectator);
 
                 CollectGunMaterials(remote.LGun, remote.TintLeft, remote.OwnedMaterials);
                 CollectGunMaterials(remote.RGun, remote.TintRight, remote.OwnedMaterials);
@@ -4339,6 +4376,7 @@ namespace ExScoringMod
             remote.Disc = null;
             remote.NameHeadset = remote.NameSpectator = null;
             remote.AppliedName = null;
+            remote.NameFontApplied = false;
             remote.SongLook = false;
             remote.SongHiddenRenderers.Clear(); // destroyed with the root
             remote.BodyInit = false;
