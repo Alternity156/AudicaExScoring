@@ -95,5 +95,9 @@ This mod uses code or concepts from other mods and software such as:
 
 [Simply-Love-SM5](https://github.com/Simply-Love/Simply-Love-SM5) (Timing stats graph)
 
+[CustomCampaigns](https://github.com/Contiinuum/CustomCampaign) (Full mod support through the folder system)
+
+[FollowCamera](https://github.com/Contiinuum/AudicaFollowCamera) (Full mod support)
+
 ## AI Disclosure
 AI was used in the making of this mod.
