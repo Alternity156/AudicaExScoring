@@ -223,7 +223,8 @@ namespace ExScoringMod
             pinName = top.gameObject != null ? top.gameObject.name : "?";
             pinLocalPos = top.localPosition;
             pinLocalRot = top.localRotation;
-            pinCC = top.GetComponentInChildren<CharacterController>(true);
+            pinCC = top.GetComponent<CharacterController>();
+            if (pinCC == null) pinCC = top.GetComponentInChildren<CharacterController>();
 
             MelonLogger.Log($"[RigJump] {(PinPlayerController ? "pinning" : "watching (pin off)")} '{pinName}' at local {F(pinLocalPos)} rot {F(pinLocalRot.eulerAngles)}" +
                             $" | layer {LayerText(top.gameObject.layer)}" +
