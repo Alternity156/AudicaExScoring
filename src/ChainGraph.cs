@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using MelonLoader;
 using TMPro;
@@ -28,6 +29,37 @@ namespace ExScoringMod
         private const int ChainGraphPointCount = 24;
 
         private static readonly float[] ChainSmoothingKernel = { 0.25f, 0.5f, 0.25f };
+
+        // The chain picture above the graph: copies of the game's own chain start and chain node
+        // prefabs (KataConfig.targetChainStart / targetChainNode), made inert the way
+        // SpectatorTargets makes its copies, on the hand material tinted the either-hand colour. The head sits over the
+        // curves' head end (ChainPlotLeftX), the last node's outer edge on the tail end (ChainPlotRightX).
+        // Size, height, depth and facing are placeholders to tune in UnityExplorer.
+        private const int ChainPictureTargetCount = 10;                       // head + 9 nodes
+        private static readonly float ChainPictureY = ChainGraphHalfHeight + 0.5f;
+        private static readonly float ChainPictureZ = -0.2f;                  // toward the viewer, off the panel
+        private static readonly float ChainPictureHeadDiameter = 0.5f;        // the head's mesh is fitted to this, in graph units
+        private static readonly Vector3 ChainPictureRotation = Vector3.zero;  // each target's local rotation (Euler)
+        private static readonly float ChainPictureLineWidth = 0.05f;
+        private const float ChainPictureNodeScale = 0.5f;     // Target.InitFromSpawner: a chain node is half size
+        private const float ChainPictureLineColor = 0.502f;   // the chain line's colour: the hand's times this (alpha too)
+        private const float ChainPictureHitClipTime = 2.18f;  // the target clip's pose at the cue's time
+        private const string ChainPictureClip = "target_right";
+        private const string ChainPictureTimingName = "timing_shootable";
+        private const string ChainPictureTrailsName = "trails";
+        private const string ChainPictureFakeBloomName = "fake_bloom";
+        private const string ChainPictureArrowName = "ExChainArrow";
+        // The chain start's shell (TargetShield shader): drawn as black over the whole head on the
+        // panel, whatever its _Color, so it's off in the picture (2026-11-29).
+        private const string ChainPictureShellName = "target_shell_chain_base";
+
+        // Render queue for every material in the picture: transparent, so the headset camera's
+        // screen-space reflections (which only see opaque depth) don't double the targets on the
+        // panel (2026-11-29, tested by hand at 3050). Still after the background (2900).
+        private const int ChainPictureRenderQueue = 3050;
+
+        // Set once building the picture throws: the graph is then drawn without it.
+        private static bool chainPictureFailed;
 
         /// <summary>One chain's traced node aims (ChainStart excluded), in tick order.</summary>
         private class ChainGraphChain
@@ -265,11 +297,281 @@ namespace ExScoringMod
         }
 
         /// <summary>
+        /// Makes a prefab copy inert while it is still inactive, like SpectatorTargets.Strip: no
+        /// Target / Telegraph logic, no colliders, no clip starting by itself, no fake bloom, trails
+        /// or chain arrow, no chain start shell (it draws black over the head here), and every line
+        /// off (the native chain_line included: the links are drawn by CreateChainLine). Everything
+        /// goes on the panel's layer.
+        /// </summary>
+        private static void StripChainPictureCopy(GameObject copy, int layer)
+        {
+            var targets = copy.GetComponentsInChildren<Target>(true);
+            for (int i = 0; i < targets.Length; i++)
+                if (targets[i] != null) UnityEngine.Object.DestroyImmediate(targets[i]);
+
+            var telegraphs = copy.GetComponentsInChildren<Telegraph>(true);
+            for (int i = 0; i < telegraphs.Length; i++)
+                if (telegraphs[i] != null) UnityEngine.Object.DestroyImmediate(telegraphs[i]);
+
+            var colliders = copy.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+                if (colliders[i] != null) colliders[i].enabled = false;
+
+            var animations = copy.GetComponentsInChildren<Animation>(true);
+            for (int i = 0; i < animations.Length; i++)
+                if (animations[i] != null) animations[i].playAutomatically = false;
+
+            var lines = copy.GetComponentsInChildren<LineRenderer>(true);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i] == null) continue;
+                // A line on the root itself: only its renderer off, not the whole target.
+                if (lines[i].gameObject == copy) lines[i].enabled = false;
+                else lines[i].gameObject.SetActive(false);
+            }
+
+            var children = copy.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < children.Length; i++)
+            {
+                Transform child = children[i];
+                if (child == null) continue;
+                string name = child.gameObject.name;
+                if (name == ChainPictureFakeBloomName || name == ChainPictureTrailsName || name == ChainPictureArrowName
+                    || name == ChainPictureShellName)
+                    child.gameObject.SetActive(false);
+                child.gameObject.layer = layer;
+            }
+        }
+
+        /// <summary>Poses a copy at its clip's hit pose (as it looks the moment it is shot), then
+        /// switches its Animation off so nothing moves it again. Left at its rest pose if the clip
+        /// can't be sampled.</summary>
+        private static void PoseChainPictureCopy(GameObject copy)
+        {
+            Animation animation = copy.GetComponent<Animation>();
+            if (animation == null) return;
+
+            try
+            {
+                AnimationState state = animation[ChainPictureClip];
+                if (state == null && animation.clip != null) state = animation[animation.clip.name];
+                if (state != null)
+                {
+                    state.enabled = true;
+                    state.weight = 1f;
+                    state.time = ChainPictureHitClipTime;
+                    animation.Sample();
+                    state.enabled = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Log("[ChainGraph] chain picture clip can't be sampled (" + ex.Message + "): rest pose");
+            }
+
+            animation.Stop();
+            animation.enabled = false;
+        }
+
+        /// <summary>The bigger of a copy's mesh width and height, in its own units (scale 1).
+        /// 0 if the mesh can't be measured.</summary>
+        private static float ChainPictureMeshExtent(GameObject copy)
+        {
+            MeshFilter filter = copy.GetComponent<MeshFilter>();
+            Mesh mesh = filter != null ? filter.sharedMesh : null;
+            if (mesh == null) return 0f;
+            Vector3 size = mesh.bounds.size;
+            return Mathf.Max(size.x, size.y);
+        }
+
+        // The tinted copies of the hand materials, kept between graphs (one per source material).
+        private static readonly Dictionary<int, Material> chainPictureMaterials = new Dictionary<int, Material>();
+
+        /// <summary>
+        /// The material a picture target wears: like SpectatorTargets.Tinted, a copy of the
+        /// prefab's hand material (right hand's) with _Color set to the either-hand colour. The hand
+        /// material keeps the chain start's white, which the prefab's own eitherHandMat doesn't
+        /// have (2026-11-29). Falls back to eitherHandMat, then the mesh's own material.
+        /// </summary>
+        private static Material ChainPictureMaterial(Target prefabTarget, MeshRenderer mesh, Color eitherColor)
+        {
+            Material source = prefabTarget != null ? prefabTarget.rightHandMat : null;
+            if (source == null && prefabTarget != null) source = prefabTarget.leftHandMat;
+            if (source == null)
+            {
+                Material either = prefabTarget != null ? prefabTarget.eitherHandMat : null;
+                return either != null ? either : mesh.sharedMaterial;
+            }
+
+            int key = source.GetInstanceID();
+            if (chainPictureMaterials.TryGetValue(key, out Material material) && material != null) return material;
+
+            material = new Material(source);
+            material.name = source.name + " (chain graph)";
+            material.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            material.SetColor("_Color", eitherColor);
+            material.renderQueue = ChainPictureRenderQueue;
+            chainPictureMaterials[key] = material;
+            return material;
+        }
+
+        // Copies of the other materials in the picture moved to ChainPictureRenderQueue, kept
+        // between graphs (one per source material).
+        private static readonly Dictionary<int, Material> chainPictureQueuedMaterials = new Dictionary<int, Material>();
+
+        /// <summary>Every material on every renderer of a copy moved to ChainPictureRenderQueue
+        /// (a copy of it, so the game's own targets keep theirs). Materials already there, like
+        /// ChainPictureMaterial's, are left as they are.</summary>
+        private static void QueueChainPictureMaterials(GameObject copy)
+        {
+            var renderers = copy.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null) continue;
+
+                var materials = renderer.sharedMaterials;
+                bool changed = false;
+                for (int j = 0; j < materials.Length; j++)
+                {
+                    Material source = materials[j];
+                    if (source == null || source.renderQueue == ChainPictureRenderQueue) continue;
+
+                    int key = source.GetInstanceID();
+                    if (!chainPictureQueuedMaterials.TryGetValue(key, out Material queued) || queued == null)
+                    {
+                        queued = new Material(source);
+                        queued.name = source.name + " (chain graph)";
+                        queued.hideFlags = HideFlags.DontUnloadUnusedAsset;
+                        queued.renderQueue = ChainPictureRenderQueue;
+                        chainPictureQueuedMaterials[key] = queued;
+                    }
+                    materials[j] = queued;
+                    changed = true;
+                }
+                if (changed) renderer.sharedMaterials = materials;
+            }
+        }
+
+        /// <summary>
+        /// The chain over the graph: a chain start centred over the curves' head end and
+        /// ChainPictureTargetCount - 1 half-size nodes evenly spaced to the tail end, the last one
+        /// moved in by its radius so its outer edge lines up with the graph's right edge. All in the
+        /// either-hand colour (on the hand material) at their hit pose, the chain start's shell off. The links between them are
+        /// this graph's own lines (Sprites/Default), not the native chain_line, which didn't draw
+        /// out of the game's setup (2026-11-29). Nothing is drawn if a prefab is missing or building
+        /// it throws.
+        /// </summary>
+        private static void CreateChainPicture(Transform graph)
+        {
+            if (chainPictureFailed) return;
+
+            KataConfig config = KataConfig.I;
+            if (config == null) return;
+            GameObject headPrefab = config.targetChainStart != null ? config.targetChainStart.gameObject : null;
+            GameObject nodePrefab = config.targetChainNode != null ? config.targetChainNode.gameObject : null;
+            if (headPrefab == null || nodePrefab == null)
+            {
+                DebugLog.Log("[ChainGraph] no chain start or chain node prefab: graph drawn without the chain picture");
+                return;
+            }
+
+            int layer = graph.gameObject.layer;
+            GameObject container = new GameObject("ChainPicture");
+            // Inactive before anything is copied in: the copies' Target / Telegraph never wake up.
+            container.SetActive(false);
+            container.transform.SetParent(graph, false);
+            container.layer = layer;
+            container.transform.localPosition = new Vector3(0f, 0f, ChainPictureZ);
+
+            try
+            {
+                Color eitherColor = config.eitherHandColor;
+                var copies = new List<GameObject>();
+
+                for (int i = 0; i < ChainPictureTargetCount; i++)
+                {
+                    bool head = i == 0;
+                    GameObject prefab = head ? headPrefab : nodePrefab;
+                    Target prefabTarget = prefab.GetComponent<Target>();
+
+                    GameObject copy = GameObject.Instantiate(prefab, container.transform);
+                    copy.name = head ? "ChainHead" : "ChainNode" + i;
+                    StripChainPictureCopy(copy, layer);
+
+                    MeshRenderer mesh = copy.GetComponent<MeshRenderer>();
+                    if (mesh != null)
+                    {
+                        Material material = ChainPictureMaterial(prefabTarget, mesh, eitherColor);
+                        if (material != null) mesh.sharedMaterial = material;
+                        mesh.enabled = true;
+                    }
+
+                    QueueChainPictureMaterials(copy);
+
+                    // The shootable ring: natively on while the cue is in its timing window.
+                    Transform timing = copy.transform.Find(ChainPictureTimingName);
+                    Renderer timingRenderer = timing != null ? timing.GetComponent<Renderer>() : null;
+                    if (timingRenderer != null) timingRenderer.enabled = true;
+
+                    copies.Add(copy);
+                }
+
+                // Sizes: the head's mesh fitted to ChainPictureHeadDiameter, nodes at half its scale.
+                float headExtent = ChainPictureMeshExtent(copies[0]);
+                float headScale = headExtent > 0.0001f ? ChainPictureHeadDiameter / headExtent : 1f;
+                float nodeScale = headScale * ChainPictureNodeScale;
+                float nodeRadius = ChainPictureMeshExtent(copies[copies.Count - 1]) * nodeScale / 2f;
+
+                // Head centred on the head end, last node's outer edge on the tail end.
+                float firstX = ChainPlotLeftX;
+                float lastX = ChainPlotRightX - nodeRadius;
+                var xs = new float[copies.Count];
+                for (int i = 0; i < copies.Count; i++)
+                    xs[i] = Mathf.Lerp(firstX, lastX, i / (float)(copies.Count - 1));
+
+                container.SetActive(true);
+                for (int i = 0; i < copies.Count; i++)
+                {
+                    GameObject copy = copies[i];
+                    if (!copy.activeSelf) copy.SetActive(true);
+                    PoseChainPictureCopy(copy);
+
+                    // After the pose: the clip moves and turns the root (natively Target.Update
+                    // pins a hit target's root back to its holder).
+                    float scale = i == 0 ? headScale : nodeScale;
+                    copy.transform.localPosition = new Vector3(xs[i], ChainPictureY, 0f);
+                    copy.transform.localRotation = Quaternion.Euler(ChainPictureRotation);
+                    copy.transform.localScale = new Vector3(scale, scale, scale);
+                }
+
+                // The links, target to target, in the either-hand colour at the native chain line's
+                // strength (alpha too).
+                Color lineColor = eitherColor * ChainPictureLineColor;
+                for (int i = 1; i < copies.Count; i++)
+                {
+                    CreateChainLine(container.transform, "ChainLine" + i, new[]
+                    {
+                        new Vector3(xs[i - 1], ChainPictureY, 0f),
+                        new Vector3(xs[i], ChainPictureY, 0f)
+                    }, lineColor, ChainPictureLineWidth, 2);
+                }
+            }
+            catch (Exception ex)
+            {
+                chainPictureFailed = true;
+                GameObject.Destroy(container);
+                MelonLogger.Log("[ChainGraph] building the chain picture failed (graph drawn without it): " + ex);
+            }
+        }
+
+        /// <summary>
         /// Builds the chain tracing graph: for each hand, the average aim of its traced nodes from
         /// the head (left) to the tail (right), each chain resampled to ChainGraphPointCount points
         /// and counted once. 1-node chains have no "along", so each hand gets a dot for them in the
         /// strip on the left instead. Grey background on a fixed 0–1 scale with a line at 0.5 (no
-        /// judgement colours, no zoom). Labels on the right: each hand's average chain score and its 1-node
+        /// judgement colours, no zoom). Above it, a real chain (CreateChainPicture) runs from the head
+        /// end to the tail end. Labels on the right: each hand's average chain score and its 1-node
         /// average and count. Returns null (nothing drawn) when the run has no fully hit chain.
         /// </summary>
         public static GameObject CreateChainGraph(string context, Transform parent, List<ExCue> exCues)
@@ -323,14 +625,12 @@ namespace ExScoringMod
                 CreateChainSingleDot(t, "LeftHandSingleDot", stripLeft + ChainGraphSingleStripWidth * 0.32f,
                     ChainValueToY(left.singleAverage), left.singleCount, leftColor);
 
-            float axisLabelY = -ChainGraphHalfHeight - 0.4f;
-            // Above the strip (-2.8, 3.4): the head/tail labels sit below the graph.
+            // Above the strip, level with the chain picture's head on its right.
             CreateTimingLabel(t, "SingleLabel", new Vector3(stripLeft + ChainGraphSingleStripWidth / 2f, ChainGraphHalfHeight + 0.4f, 0f), Color.white)
                 .text = "1";
-            CreateTimingLabel(t, "HeadLabel", new Vector3(ChainPlotLeftX, axisLabelY, 0f), Color.white, TextAlignmentOptions.Left)
-                .text = "Head";
-            CreateTimingLabel(t, "TailLabel", new Vector3(ChainPlotRightX, axisLabelY, 0f), Color.white, TextAlignmentOptions.Right)
-                .text = "Tail";
+
+            // The head → tail direction, shown with a real chain above the graph.
+            CreateChainPicture(t);
 
             CreateTimingLabel(t, "RightHandStats",
                 new Vector3(ChainGraphWidth / 2f + 1.65f, ChainGraphHalfHeight * 0.5f, 0f), rightColor)

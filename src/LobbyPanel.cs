@@ -682,7 +682,7 @@ namespace ExScoringMod
             if (menuRoot != null)
             {
                 Transform child = menuRoot.transform.Find(TemplateTextPath.Substring(slash + 1));
-                found = child != null ? child.GetComponentInChildren<TextMeshPro>(true) : null;
+                found = child != null ? child.gameObject.GetComponentInChildren<TextMeshPro>(true) : null;
                 if (found != null) return found;
             }
 
