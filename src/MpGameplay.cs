@@ -37,6 +37,9 @@ namespace ExScoringMod
         private const float MatchSelectGraceSeconds = 1f;
         // A match launch normally goes Launching -> Launched in ~2 s. Stuck this long = it never will.
         private const long StuckLaunchTimeoutMs = 20000;
+        // After a match's Play: how long a fall back to the song list (something cancelling the
+        // launch) is watched for, and retried once.
+        private const float LaunchFallbackWatchSeconds = 3f;
         private const float MaudicaSearchTimeoutSeconds = 20f;
         private const long ScoreSampleIntervalMs = 100;
         private const long SongStatusRecheckIntervalMs = 1000;
@@ -97,6 +100,9 @@ namespace ExScoringMod
         private static string nativeSelectedSongId;
         // Local ms a match launch entered Launching; 0 when not in Launching for a match.
         private static long matchLaunchingSinceMs;
+
+        // Match we were dropped from (load timeout): a cancelled launch of it isn't retried.
+        private static string droppedMatchId;
 
         // clientRunId of a run that must not upload (failed during a match).
         private static string suppressUploadRunId;
@@ -262,12 +268,13 @@ namespace ExScoringMod
                 return;
             }
 
-            MelonCoroutines.Start(LaunchForMatch(prepare));
+            MelonCoroutines.Start(LaunchForMatch(prepare, false));
         }
 
         private static void OnParticipantDropped(MpParticipantDropped dropped)
         {
             if (dropped == null || dropped.userId != MpSession.MyUserId) return;
+            droppedMatchId = dropped.matchId;
             if (dropped.matchId != launchMatchId && dropped.matchId != runMatchId) return;
 
             // Dropped while loading (load timeout): we're a spectator now.
@@ -612,7 +619,7 @@ namespace ExScoringMod
 
         // ── Match launch and synced start (19.5) ──
 
-        private static IEnumerator LaunchForMatch(MpMatchPrepare prepare)
+        private static IEnumerator LaunchForMatch(MpMatchPrepare prepare, bool isRetry)
         {
             string matchId = prepare.matchId;
             string songId = prepare.song?.songId;
@@ -774,8 +781,58 @@ namespace ExScoringMod
             if (mapEntry == null) CommunityMapManager.Deselect();
             SelectForLaunch(data, difficulty);
 
-            Log($"matchPrepare {matchId}: Play");
+            Log($"matchPrepare {matchId}: Play{(isRetry ? " (retry)" : "")}");
             panel.Play();
+
+            if (!isRetry) MelonCoroutines.Start(WatchLaunchFallback(prepare));
+        }
+
+        /// <summary>
+        /// Safety net after a match's Play: if the game drops back to the song list within a few
+        /// seconds (something cancelled the launch, e.g. a song row select during Launching), and the
+        /// match is still on for us, select the match song and Play once more. Without it the player
+        /// sits on the song list until the server's load timeout makes them a spectator.
+        /// </summary>
+        private static IEnumerator WatchLaunchFallback(MpMatchPrepare prepare)
+        {
+            string matchId = prepare.matchId;
+            float deadline = Time.unscaledTime + LaunchFallbackWatchSeconds;
+            bool reachedLaunching = false;
+
+            while (Time.unscaledTime < deadline)
+            {
+                yield return null;
+
+                if (menuState == MenuState.State.Launched || runMatchId == matchId) yield break; // loading went through
+                if (menuState == MenuState.State.Launching) { reachedLaunching = true; continue; }
+                if (!reachedLaunching) continue; // Play's own SetState(Launching) not in yet
+
+                // Back on the menus after Launching: the launch was cancelled.
+                if (menuState != MenuState.State.SongPage && menuState != MenuState.State.LaunchPage)
+                {
+                    Log($"matchPrepare {matchId}: the launch was cancelled (now {menuState}), not retrying from there.");
+                    yield break;
+                }
+
+                if (MpSession.CurrentMatch == null || MpSession.CurrentMatch.matchId != matchId ||
+                    !MpSession.IsMatchParticipant || droppedMatchId == matchId)
+                {
+                    Log($"matchPrepare {matchId}: the launch was cancelled, but the match is over for us: not retrying.");
+                    yield break;
+                }
+
+                if (launchMatchId != null && launchMatchId != matchId) yield break; // another launch took over
+
+                Log($"matchPrepare {matchId}: the launch was cancelled (back on {menuState}), retrying once.");
+
+                // Let the menu settle (the select that cancelled it runs its own UI work).
+                yield return new WaitForSecondsRealtime(0.3f);
+                if (MpSession.CurrentMatch == null || MpSession.CurrentMatch.matchId != matchId) yield break;
+                if (menuState == MenuState.State.Launching || menuState == MenuState.State.Launched) yield break;
+
+                MelonCoroutines.Start(LaunchForMatch(prepare, true));
+                yield break;
+            }
         }
 
         /// <summary>

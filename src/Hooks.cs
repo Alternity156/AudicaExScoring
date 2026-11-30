@@ -252,6 +252,21 @@ namespace ExScoringMod
         // PatchSongOnSelect.Prefix — non-null at launch means the last select threw.
         private static string failedSelectSongID = null;
 
+        // Last GunButton the player shot (object path and frame), for the [SelectDiag] OnSelect
+        // line: tells a song-row select that came from a shot apart from one the game made itself.
+        private static string lastGunHitName = null;
+        private static int lastGunHitFrame = -1;
+
+        // Set by PatchSongOnSelect.Prefix when it skipped the native OnSelect (a song row picked
+        // while a song is launching or playing); the Postfix then does nothing either.
+        private static bool songSelectBlocked = false;
+
+        private static string DescribeLastGunHit()
+        {
+            if (lastGunHitName == null) return "none";
+            return lastGunHitName + " (" + (Time.frameCount - lastGunHitFrame) + " frames ago)";
+        }
+
         /// <summary>
         /// Runs when the game enters Launching. Logs what the game is about to launch against
         /// what the mod believes is selected. If the last OnSelect threw (so our Postfix never
@@ -486,6 +501,16 @@ namespace ExScoringMod
         {
             public static bool Prefix(GunButton __instance, Vector3 position, Gun gun)
             {
+                // Diagnostics only: remember what was shot, for the [SelectDiag] OnSelect line.
+                try
+                {
+                    Transform hitT = __instance.transform;
+                    Transform hitParent = hitT.parent;
+                    lastGunHitName = (hitParent != null ? hitParent.name + "/" : "") + hitT.name;
+                    lastGunHitFrame = Time.frameCount;
+                }
+                catch { }
+
                 // Inside any folder level (playlists, Options, campaigns, Add to Playlist, folder
                 // editing), the song page's bottom Back button does what the list's own top row
                 // does (Back / Cancel / Done) instead of going to the main menu. Matched by
@@ -587,10 +612,31 @@ namespace ExScoringMod
             // OnSelect (soft lock on launch report). Each value below is something native
             // OnSelect / SongSelect.OnSongSelected dereferences before reaching SetState,
             // so the last "[SelectDiag] OnSelect" line before an exception names the culprit.
-            private static void Prefix(SongSelectItem __instance)
+            private static bool Prefix(SongSelectItem __instance)
             {
+                songSelectBlocked = false;
+
                 // The native campaign song list (never reached: its page is redirected) isn't ours.
-                if (CampaignFolders.IsNativeCampaignItem(__instance)) return;
+                if (CampaignFolders.IsNativeCampaignItem(__instance)) return true;
+
+                // A song row picked while a song is launching or playing (the menu is hidden): the
+                // native OnSelect would go to LaunchPage and our Postfix back to SongPage, pulling
+                // the game out of Launching and cancelling the launch (seen on an online match
+                // launch, 2026-11-29). The mod's own selects (isAutoSelecting) are let through.
+                if (!isAutoSelecting && __instance.mSongData != null &&
+                    (menuState == MenuState.State.Launching || menuState == MenuState.State.Launched))
+                {
+                    songSelectBlocked = true;
+                    try
+                    {
+                        DebugLog.Log("[SelectDiag] OnSelect ignored during " + menuState + ": item=" + __instance.gameObject.name +
+                                     ", song=" + __instance.mSongData.songID +
+                                     ", launching=" + (selectedSong ?? "none") +
+                                     ", lastGunHit=" + DescribeLastGunHit());
+                    }
+                    catch { }
+                    return false;
+                }
 
                 try
                 {
@@ -613,16 +659,25 @@ namespace ExScoringMod
                                     ", inCampaign=" + MenuState.IsInCampaign() +
                                     ", autoSelecting=" + isAutoSelecting +
                                     ", modState=" + menuState +
-                                    ", prevSelected=" + (selectedSong ?? "none"));
+                                    ", prevSelected=" + (selectedSong ?? "none") +
+                                    ", lastGunHit=" + DescribeLastGunHit());
                 }
                 catch (Exception e)
                 {
                     DebugLog.Log("[SelectDiag] OnSelect diagnostics failed: " + e);
                 }
+                return true;
             }
 
             private static void Postfix(SongSelectItem __instance)
             {
+                // The Prefix skipped the native OnSelect: nothing was selected.
+                if (songSelectBlocked)
+                {
+                    songSelectBlocked = false;
+                    return;
+                }
+
                 // The native campaign song list: native OnSelect went to its campaign launch page,
                 // which must not be overridden by the song page below.
                 if (CampaignFolders.IsNativeCampaignItem(__instance)) return;
