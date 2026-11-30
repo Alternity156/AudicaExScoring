@@ -33,6 +33,9 @@ namespace ExScoringMod
             public bool fullCombo;
             public bool failed;
 
+            /// <summary>Score scope of the campaign it was played in (ExScoring.CampaignScopeKey), or null.</summary>
+            public string campaignKey;
+
             /// <summary>
             /// Reconstructed per-cue list, same shape as live ExCue, so it can be handed directly
             /// to the existing GameplayStatsUI string helpers (GetTimingJudgementString,
@@ -240,6 +243,7 @@ namespace ExScoringMod
         private class LoadedRunFile
         {
             public string fileName;
+            public string campaignKey;        // campaign scope it was played in, or null
             public bool needsChainTailLookup; // legacy save: missed Chain cue(s) without isChainTail
             public RunSummary summary;        // summary jobs only; null when needsChainTailLookup
             public ScoreSaveData data;        // full jobs always; summary jobs only when needsChainTailLookup
@@ -343,6 +347,7 @@ namespace ExScoringMod
                     var loaded = new LoadedRunFile
                     {
                         fileName = fileName,
+                        campaignKey = data.campaign != null ? data.campaign.ScopeKey() : null,
                         needsChainTailLookup = NeedsChainTailLookup(data)
                     };
 
@@ -965,8 +970,12 @@ namespace ExScoringMod
         /// The one main-thread cost left is loading the chart through Il2Cpp (LoadChartInfo): only
         /// for songs that have old saves needing the chain-tail repair, or a failed run whose
         /// whole-chart max isn't cached yet — and never more than one per frame.
+        ///
+        /// With <paramref name="campaignScope"/> (ExScoring.CampaignScopeKey), only runs played in
+        /// that campaign count (the campaign views' bests).
         /// </summary>
-        public static IEnumerator LoadBestRunSummaryForSong(string songId, string difficulty, Action<RunSummary> onComplete)
+        public static IEnumerator LoadBestRunSummaryForSong(string songId, string difficulty, Action<RunSummary> onComplete,
+                                                            string campaignScope = null)
         {
             RunLoadJob job = EnqueueRunLoad(songId, difficulty, true);
             while (!job.done) yield return null;
@@ -981,6 +990,7 @@ namespace ExScoringMod
             for (int i = 0; i < job.files.Count; i++)
             {
                 LoadedRunFile file = job.files[i];
+                if (campaignScope != null && file.campaignKey != campaignScope) continue;
                 RunSummary summary = file.summary;
 
                 if (summary == null)
@@ -1040,6 +1050,7 @@ namespace ExScoringMod
                 try
                 {
                     RecalculatedRun run = Recalculate(file.data, file.fileName, chainTailLookup);
+                    run.campaignKey = file.campaignKey;
                     run.maxJudgementScore = ApplyWholeChartMax(run.maxJudgementScore, run.failed, chart.maxJudgementScore);
                     results.Add(run);
                 }

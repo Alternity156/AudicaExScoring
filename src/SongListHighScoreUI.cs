@@ -29,7 +29,16 @@ namespace ExScoringMod
         // (LoadBestRunSummaryForSong) for the same song+difficulty while one is already running.
         private static readonly HashSet<string> exRowScoreLoading = new HashSet<string>();
 
-        private static string ExRowCacheKey(string songId, KataConfig.Difficulty difficulty) => songId + "|" + difficulty;
+        /// <summary>
+        /// Cache key of a song+difficulty's best for the current view: "songId|difficulty", plus
+        /// "|campaign:&lt;scope&gt;" while a campaign's scores are shown (CampaignFolders.CurrentScoreScope),
+        /// so campaign-only bests never mix with the normal ones.
+        /// </summary>
+        private static string ExRowCacheKey(string songId, KataConfig.Difficulty difficulty)
+            => ExRowCacheKey(songId, difficulty.ToString(), CampaignFolders.CurrentScoreScope);
+
+        internal static string ExRowCacheKey(string songId, string difficulty, string campaignScope)
+            => songId + "|" + difficulty + (campaignScope != null ? "|campaign:" + campaignScope : "");
 
         // ══════════════════════════════════════════════════════════════════
         //  Online (leaderboard-only) best scores
@@ -176,12 +185,115 @@ namespace ExScoringMod
                 yield return null;
         }
 
-        /// <summary>Best uploaded run for this song+difficulty, if the server has one.</summary>
-        public static bool TryGetOnlineBest(string songId, string difficulty, out OnlineBestScore best)
+        /// <summary>
+        /// Best uploaded run for this song+difficulty, if the server has one. With a campaign scope,
+        /// the best uploaded run played in that campaign (EnsureCampaignBests).
+        /// </summary>
+        public static bool TryGetOnlineBest(string songId, string difficulty, out OnlineBestScore best, string campaignScope = null)
         {
             best = null;
             if (string.IsNullOrEmpty(songId) || string.IsNullOrEmpty(difficulty)) return false;
+            if (campaignScope != null)
+            {
+                Dictionary<string, OnlineBestScore> bests;
+                return campaignBests.TryGetValue(campaignScope, out bests) && bests.TryGetValue(songId + "|" + difficulty, out best);
+            }
             return onlineBestScores.TryGetValue(songId + "|" + difficulty, out best);
+        }
+
+        // ══════════════════════════════════════════════════════════════════
+        //  Campaign bests (ApiContract v2.66: /me/bests with a campaign filter)
+        // ══════════════════════════════════════════════════════════════════
+
+        // campaign scope -> songId|difficulty -> best uploaded run played in that campaign.
+        private static readonly Dictionary<string, Dictionary<string, OnlineBestScore>> campaignBests =
+            new Dictionary<string, Dictionary<string, OnlineBestScore>>();
+        // campaign scope -> API key it was fetched (or is being fetched) for.
+        private static readonly Dictionary<string, string> campaignBestsFetchedFor = new Dictionary<string, string>();
+        private static readonly Dictionary<string, float> campaignBestsRetryAfter = new Dictionary<string, float>();
+        private static bool loggedNoCampaignBests;
+
+        /// <summary>
+        /// Fetches the player's uploaded bests in one campaign, once per campaign and API key
+        /// (cheap to call on every row bind). A server without campaign filters answers without the
+        /// campaign echo: its bests aren't campaign-only, so they're dropped and campaign views use
+        /// local runs only.
+        /// </summary>
+        public static void EnsureCampaignBests(RunCampaignFilter campaign)
+        {
+            if (campaign == null) return;
+            string apiKey = Config.ApiKey;
+            if (string.IsNullOrEmpty(apiKey)) return;
+
+            string scope = campaign.ScopeKey();
+            if (campaignBestsFetchedFor.TryGetValue(scope, out string fetchedFor) && fetchedFor == apiKey) return;
+            if (campaignBestsRetryAfter.TryGetValue(scope, out float retryAfter) && Time.realtimeSinceStartup < retryAfter) return;
+
+            campaignBestsFetchedFor[scope] = apiKey;
+            campaignBests.Remove(scope);
+            FetchMyCampaignBests(campaign, response => OnCampaignBestsFetched(scope, apiKey, response));
+        }
+
+        private static void OnCampaignBestsFetched(string scope, string apiKey, MyBestsApiResponse response)
+        {
+            if (apiKey != Config.ApiKey) return; // account changed while this was in flight
+
+            if (response == null || response.bests == null)
+            {
+                campaignBestsFetchedFor.Remove(scope);
+                campaignBestsRetryAfter[scope] = Time.realtimeSinceStartup + OnlineBestRetryDelaySeconds;
+                DebugLog.Log($"[ExScoring] Campaign bests ({scope}): fetch failed, will retry in {OnlineBestRetryDelaySeconds:0}s at the earliest.");
+                return;
+            }
+
+            var bests = new Dictionary<string, OnlineBestScore>();
+            campaignBests[scope] = bests;
+
+            if (response.campaign == null || response.campaign.ScopeKey() != scope)
+            {
+                if (!loggedNoCampaignBests)
+                {
+                    loggedNoCampaignBests = true;
+                    DebugLog.Log("[ExScoring] Campaign bests: the server doesn't filter by campaign yet (no campaign echo), campaign views use local runs only.");
+                }
+                return;
+            }
+
+            for (int i = 0; i < response.bests.Length; i++)
+            {
+                MyBestsApiEntry best = response.bests[i];
+                if (best == null || string.IsNullOrEmpty(best.songId) || string.IsNullOrEmpty(best.difficulty)) continue;
+                string key = best.songId + "|" + best.difficulty;
+                if (bests.TryGetValue(key, out OnlineBestScore existing)
+                    && !IsBetterExScore(best.judgementPercent, best.failed, existing.judgementPercent, existing.failed))
+                    continue;
+                bests[key] = new OnlineBestScore { judgementPercent = best.judgementPercent, failed = best.failed };
+            }
+            DebugLog.Log($"[ExScoring] Campaign bests ({scope}): {bests.Count} song+difficulty best(s).");
+
+            // Fold into cached campaign row results, as ApplyOnlineBestScoresToCaches does.
+            foreach (var kvp in bests)
+            {
+                int bar = kvp.Key.LastIndexOf('|');
+                if (bar <= 0) continue;
+                string cacheKey = ExRowCacheKey(kvp.Key.Substring(0, bar), kvp.Key.Substring(bar + 1), scope);
+                OnlineBestScore online = kvp.Value;
+                if (exRowScoreCache.TryGetValue(cacheKey, out CachedExRowScore cached))
+                {
+                    if (IsBetterExScore(online.judgementPercent, online.failed, cached.judgementPercent, cached.failed))
+                    {
+                        cached.judgementPercent = online.judgementPercent;
+                        cached.failed = online.failed;
+                    }
+                }
+                else if (exRowScoreEmpty.Remove(cacheKey))
+                {
+                    exRowScoreCache[cacheKey] = new CachedExRowScore { judgementPercent = online.judgementPercent, failed = online.failed };
+                }
+            }
+
+            if (Config.ExType && VirtualSongList.IsActive && CampaignFolders.CurrentScoreScope == scope)
+                RefreshAllVisibleSongRowScores();
         }
 
         /// <summary>
@@ -413,6 +525,8 @@ namespace ExScoringMod
         {
             exRowScoreCache.Clear();
             exRowScoreEmpty.Clear();
+            campaignBests.Clear();
+            campaignBestsFetchedFor.Clear();
             FolderRowManager.ClearGradeCache();
         }
 
@@ -527,6 +641,8 @@ namespace ExScoringMod
 
                 // Once-per-launch fetch of leaderboard-only bests (no-op after the first call).
                 EnsureOnlineBestScores();
+                // Campaign view: the player's uploaded bests in that campaign (once per campaign).
+                EnsureCampaignBests(CampaignFolders.CurrentScoreCampaign);
 
                 // Rank labels follow every score refresh (row bind, difficulty change, scoring type
                 // change), since those all come through here.
@@ -637,7 +753,9 @@ namespace ExScoringMod
         {
             if (item == null) return;
 
-            if (item.mSongData == null || MenuState.IsInParty() || MenuState.IsInCampaign())
+            // Campaign views too: there are no campaign ranks, only campaign scores.
+            if (item.mSongData == null || MenuState.IsInParty() || MenuState.IsInCampaign() ||
+                CampaignFolders.CurrentScoreScope != null)
             {
                 HideSongRowRanks(item);
                 return;
@@ -696,6 +814,8 @@ namespace ExScoringMod
             // fetch has already landed): the better of the two is cached. If the online fetch lands
             // later instead, ApplyOnlineBestScoresToCaches upgrades this entry then.
             string difficultyName = difficulty.ToString();
+            // Campaign view (or a campaign song): only runs played in that campaign count.
+            string campaignScope = CampaignFolders.CurrentScoreScope;
             yield return LoadBestRunSummaryForSong(songId, difficultyName, best =>
             {
                 CachedExRowScore result = null;
@@ -709,7 +829,7 @@ namespace ExScoringMod
                     };
                 }
 
-                if (TryGetOnlineBest(songId, difficultyName, out OnlineBestScore online)
+                if (TryGetOnlineBest(songId, difficultyName, out OnlineBestScore online, campaignScope)
                     && (result == null || IsBetterExScore(online.judgementPercent, online.failed, result.judgementPercent, result.failed)))
                 {
                     result = new CachedExRowScore
@@ -728,7 +848,7 @@ namespace ExScoringMod
                 {
                     exRowScoreEmpty.Add(key);
                 }
-            });
+            }, campaignScope);
 
             exRowScoreLoading.Remove(key);
 

@@ -904,6 +904,36 @@ namespace ExScoringMod
         //  EX run submission (ApiContract v2.66)
         // ══════════════════════════════════════════════════════════════════════
 
+        /// <summary>
+        /// The campaign whose scores are shown right now: while browsing a campaign's tier view, and
+        /// during (and right after) a song launched from it. Null everywhere else, where scores
+        /// aren't limited to a campaign.
+        /// </summary>
+        public static ExScoring.RunCampaignFilter CurrentScoreCampaign
+        {
+            get
+            {
+                bool browsing = FolderRowManager.InCampaignContents;
+                bool playing = false;
+                try { playing = launchArmed && MenuState.IsInCampaign(); }
+                catch { }
+                if (!browsing && !playing) return null;
+
+                CampaignSource src = currentSource ?? OfficialCampaign;
+                return new ExScoring.RunCampaignFilter { source = src.id, name = src.name, creator = src.creator };
+            }
+        }
+
+        /// <summary>Score scope key of <see cref="CurrentScoreCampaign"/> (ExScoring.CampaignScopeKey), or null.</summary>
+        public static string CurrentScoreScope
+        {
+            get
+            {
+                ExScoring.RunCampaignFilter c = CurrentScoreCampaign;
+                return c != null ? c.ScopeKey() : null;
+            }
+        }
+
         /// <summary>The campaign a run is being played in, for POST /api/runs, or null.</summary>
         public static ExScoring.RunCampaignData BuildRunCampaign(string submittedSongId)
         {

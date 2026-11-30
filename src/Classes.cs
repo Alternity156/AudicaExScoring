@@ -69,6 +69,10 @@ namespace ExScoringMod
             public bool failed;
             public int pauseCount;
             public ExCueSaveData[] exCues;
+
+            // The campaign this run was played in (same object as the upload, ApiContract v2.66),
+            // so campaign views can show campaign-only bests. Null otherwise (left out of the file).
+            public RunCampaignData campaign;
         }
 
         /// <summary>
@@ -107,13 +111,36 @@ namespace ExScoringMod
         /// </summary>
         public class RunCampaignData
         {
-            public string source;     // "official" (custom campaigns later)
-            public string name;       // "Audica"
+            public string source;     // "official" or "custom"
+            public string name;       // "Audica", "AMF: Terra"
             public string creator;    // null for the official campaign
             public string difficulty; // campaign difficulty, same names as RunSubmitData.difficulty
             public int tierIndex;     // 0-based
             public int songIndex;     // 0-based, within the tier
+
+            /// <summary>The campaign's score scope (see CampaignScopeKey). A method, so it isn't serialized.</summary>
+            public string ScopeKey() => CampaignScopeKey(source, name, creator);
         }
+
+        /// <summary>
+        /// Which campaign a leaderboard or bests request is limited to (ApiContract v2.66), and the
+        /// server's echo of it in the response (absent from a server without campaign filters).
+        /// </summary>
+        public class RunCampaignFilter
+        {
+            public string source;
+            public string name;
+            public string creator;
+
+            public string ScopeKey() => CampaignScopeKey(source, name, creator);
+        }
+
+        /// <summary>
+        /// Key of one campaign's scores: "source|name|creator" ("custom|AMF: Terra|Audica Modding
+        /// Group", "official|Audica|"). Campaign views show only runs with this key.
+        /// </summary>
+        public static string CampaignScopeKey(string source, string name, string creator)
+            => (source ?? "") + "|" + (name ?? "") + "|" + (creator ?? "");
 
         /// <summary>
         /// Response shape for POST /api/runs (see ApiContract.md).
@@ -185,6 +212,10 @@ namespace ExScoringMod
             public LeaderboardApiEntry[] entries;
             public int total;
             public int? requesterRank;
+
+            // Echo of the campaign filter (ApiContract v2.66). Null when no filter was sent, or the
+            // server doesn't support campaign leaderboards yet (then the entries aren't campaign-only).
+            public RunCampaignFilter campaign;
         }
 
         /// <summary>
@@ -687,6 +718,9 @@ namespace ExScoringMod
         {
             public MyBestsApiEntry[] bests;
             public int total;
+
+            // Echo of the campaign filter (ApiContract v2.66), as in LeaderboardApiResponse.
+            public RunCampaignFilter campaign;
         }
     }
 }

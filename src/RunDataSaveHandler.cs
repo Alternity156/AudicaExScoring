@@ -67,7 +67,9 @@ namespace ExScoringMod
                     unixTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                     failed = failed,
                     pauseCount = pauseCount,
-                    exCues = slimCues
+                    exCues = slimCues,
+                    // Played from a campaign: which one (null otherwise, left out of the file).
+                    campaign = CampaignFolders.BuildRunCampaign(selectedSongData.songID)
                 };
 
                 string fileName = SanitizeFileName($"{saveData.songId}_{saveData.difficulty}_{saveData.unixTimestamp}") + ".json.gz";
@@ -95,6 +97,13 @@ namespace ExScoringMod
                 string rowCacheKey = saveData.songId + "|" + saveData.difficulty;
                 exRowScoreCache.Remove(rowCacheKey);
                 exRowScoreEmpty.Remove(rowCacheKey);
+                if (saveData.campaign != null)
+                {
+                    // Same for that campaign's own best (the campaign views' scoped cache entry).
+                    string campaignKey = ExRowCacheKey(saveData.songId, saveData.difficulty, saveData.campaign.ScopeKey());
+                    exRowScoreCache.Remove(campaignKey);
+                    exRowScoreEmpty.Remove(campaignKey);
+                }
 
                 // Same for the High grade / Low grade sort folders (FolderRowManager.cs).
                 FolderRowManager.InvalidateGrade(saveData.songId, saveData.difficulty);

@@ -124,15 +124,22 @@ namespace ExScoringMod
             // fetched by the song list before this panel can open; otherwise waits (bounded).
             yield return WaitForOnlineBestScores();
 
+            // Campaign view: only runs played in that campaign count.
+            string campaignScope = CampaignFolders.CurrentScoreScope;
+
             yield return LoadHistoryForSong(songId, difficulty.ToString(), results =>
             {
-                ApplyTopScoreToItem(item, songId, difficulty, results);
+                ApplyTopScoreToItem(item, songId, difficulty, results, campaignScope);
             });
         }
 
-        private static void ApplyTopScoreToItem(SongInfoTopScoreItem item, string songId, KataConfig.Difficulty difficulty, List<RecalculatedRun> results)
+        private static void ApplyTopScoreToItem(SongInfoTopScoreItem item, string songId, KataConfig.Difficulty difficulty, List<RecalculatedRun> results,
+                                                string campaignScope = null)
         {
             if (item == null) return;
+
+            if (campaignScope != null)
+                results = results.FindAll(r => r.campaignKey == campaignScope);
 
             // Best = highest judgement percent, not most recent (LoadHistoryForSong returns
             // most-recent-first, so this can't just take index 0).
@@ -148,7 +155,7 @@ namespace ExScoringMod
             bool bestFailed = hasBest && best.failed;
 
             // The player's uploaded best wins if it beats every local run (or there are none).
-            if (TryGetOnlineBest(songId, difficulty.ToString(), out OnlineBestScore online)
+            if (TryGetOnlineBest(songId, difficulty.ToString(), out OnlineBestScore online, campaignScope)
                 && (!hasBest || IsBetterExScore(online.judgementPercent, online.failed, bestPercent, bestFailed)))
             {
                 hasBest = true;

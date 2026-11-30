@@ -204,7 +204,8 @@ namespace ExScoringMod
         /// missing-key case below). Every failure path is logged first, so a null result can always
         /// be traced back to a specific cause via MelonLogger/UnityExplorer.
         /// </summary>
-        public static void FetchLeaderboard(string songId, string difficulty, int limit, string view, Action<LeaderboardApiResponse> onComplete)
+        public static void FetchLeaderboard(string songId, string difficulty, int limit, string view, Action<LeaderboardApiResponse> onComplete,
+                                            RunCampaignFilter campaign = null)
         {
             if (string.IsNullOrEmpty(songId))
             {
@@ -223,13 +224,29 @@ namespace ExScoringMod
                 return;
             }
 
-            DebugLog.Log($"[ExScoring] FetchLeaderboard: starting songId={songId} difficulty={difficulty} limit={limit} view={view}");
-            MelonCoroutines.Start(FetchLeaderboardCoroutine(songId, difficulty, limit, view, onComplete));
+            DebugLog.Log($"[ExScoring] FetchLeaderboard: starting songId={songId} difficulty={difficulty} limit={limit} view={view}" +
+                         (campaign != null ? " campaign=" + campaign.ScopeKey() : ""));
+            MelonCoroutines.Start(FetchLeaderboardCoroutine(songId, difficulty, limit, view, onComplete, campaign));
         }
 
-        private static IEnumerator FetchLeaderboardCoroutine(string songId, string difficulty, int limit, string view, Action<LeaderboardApiResponse> onComplete)
+        /// <summary>
+        /// "&amp;campaignSource=..&amp;campaignName=..[&amp;campaignCreator=..]" for a campaign-only
+        /// leaderboard or bests request (ApiContract v2.66), or "" without a campaign.
+        /// </summary>
+        private static string CampaignQuery(RunCampaignFilter campaign)
         {
-            string url = $"{ApiBaseUrl}/api/leaderboard?songId={Uri.EscapeDataString(songId)}&difficulty={Uri.EscapeDataString(difficulty)}&limit={limit}&offset=0&view={Uri.EscapeDataString(view)}";
+            if (campaign == null) return "";
+            string q = "&campaignSource=" + Uri.EscapeDataString(campaign.source ?? "") +
+                       "&campaignName=" + Uri.EscapeDataString(campaign.name ?? "");
+            if (!string.IsNullOrEmpty(campaign.creator)) q += "&campaignCreator=" + Uri.EscapeDataString(campaign.creator);
+            return q;
+        }
+
+        private static IEnumerator FetchLeaderboardCoroutine(string songId, string difficulty, int limit, string view, Action<LeaderboardApiResponse> onComplete,
+                                                             RunCampaignFilter campaign = null)
+        {
+            string url = $"{ApiBaseUrl}/api/leaderboard?songId={Uri.EscapeDataString(songId)}&difficulty={Uri.EscapeDataString(difficulty)}&limit={limit}&offset=0&view={Uri.EscapeDataString(view)}" +
+                         CampaignQuery(campaign);
 
             DebugLog.Log($"[ExScoring] FetchLeaderboard: GET {url}");
 
@@ -586,6 +603,59 @@ namespace ExScoringMod
         /// the parameter with a 400 instead, the request is retried once without it, so the scores
         /// still load and only the rank labels stay empty.
         /// </summary>
+        /// <summary>
+        /// The requester's best uploaded run per song+difficulty, counting only runs played in one
+        /// campaign (GET /api/users/me/bests with the campaign filter, ApiContract v2.66). No ranks.
+        /// Calls onComplete once: the parsed response, or null on any failure. The caller checks the
+        /// response's campaign echo (a server without campaign filters returns all bests).
+        /// </summary>
+        public static void FetchMyCampaignBests(RunCampaignFilter campaign, Action<MyBestsApiResponse> onComplete)
+        {
+            if (string.IsNullOrEmpty(Config.ApiKey) || campaign == null)
+            {
+                onComplete?.Invoke(null);
+                return;
+            }
+            MelonCoroutines.Start(FetchMyCampaignBestsCoroutine(campaign, onComplete));
+        }
+
+        private static IEnumerator FetchMyCampaignBestsCoroutine(RunCampaignFilter campaign, Action<MyBestsApiResponse> onComplete)
+        {
+            string query = CampaignQuery(campaign);
+            string url = $"{ApiBaseUrl}/api/users/me/bests?" + query.Substring(1);
+            DebugLog.Log($"[ExScoring] FetchMyCampaignBests: GET {url}");
+
+            UnityWebRequest request = UnityWebRequest.Get(url);
+            try
+            {
+                request.SetRequestHeader("Authorization", "ApiKey " + Config.ApiKey);
+                yield return request.SendWebRequest();
+
+                if (request.isNetworkError || request.isHttpError)
+                {
+                    string errorBody = request.downloadHandler != null ? request.downloadHandler.text : "";
+                    DebugLog.Log($"[ExScoring] FetchMyCampaignBests failed ({request.responseCode}): {request.error} | Body: {errorBody}");
+                    onComplete?.Invoke(null);
+                    yield break;
+                }
+
+                MyBestsApiResponse response = null;
+                try
+                {
+                    response = JsonConvert.DeserializeObject<MyBestsApiResponse>(request.downloadHandler.text);
+                }
+                catch (Exception ex)
+                {
+                    DebugLog.Log($"[ExScoring] FetchMyCampaignBests: failed to parse response: {ex.Message}");
+                }
+                onComplete?.Invoke(response);
+            }
+            finally
+            {
+                request.Dispose();
+            }
+        }
+
         public static void FetchMyBests(Action<MyBestsApiResponse, long> onComplete)
         {
             if (string.IsNullOrEmpty(Config.ApiKey))

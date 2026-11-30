@@ -201,7 +201,8 @@ namespace ExScoringMod
                     return false;
                 }
 
-                FetchAndPopulateSongLeaderboard(display, songId, difficulty, view);
+                // Campaign view (or a campaign song): that campaign's leaderboard only.
+                FetchAndPopulateSongLeaderboard(display, songId, difficulty, view, null, CampaignFolders.CurrentScoreCampaign);
 
                 return false; // skip native — we're driving the rows ourselves
             }
@@ -216,7 +217,8 @@ namespace ExScoringMod
         /// exactly once when the fetch is over: with the applied response, or null when it failed
         /// or was discarded.
         /// </summary>
-        internal static void FetchAndPopulateSongLeaderboard(LeaderboardDisplay display, string songId, string difficulty, string view, Action<LeaderboardApiResponse> onDone = null)
+        internal static void FetchAndPopulateSongLeaderboard(LeaderboardDisplay display, string songId, string difficulty, string view, Action<LeaderboardApiResponse> onDone = null,
+                                                             RunCampaignFilter campaign = null)
         {
             int rowLimit = LeaderboardDisplay.kNumRows;
 
@@ -247,10 +249,20 @@ namespace ExScoringMod
                     return;
                 }
 
+                // A campaign leaderboard from a server without campaign filters (no echo) holds every
+                // run, not the campaign's: show nothing rather than the normal board.
+                if (campaign != null && (response.campaign == null || response.campaign.ScopeKey() != campaign.ScopeKey()))
+                {
+                    DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX fetch #{requestVersion}: the server has no campaign leaderboards yet ({campaign.ScopeKey()}), blanking rows.");
+                    BlankAllLeaderboardRows(display);
+                    onDone?.Invoke(null);
+                    return;
+                }
+
                 if (IsEmptySelfResponse(view, response.entries?.Length ?? 0))
                 {
                     DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX fetch #{requestVersion} (self) returned no entries (no run on {songId} {difficulty}), showing Top instead.");
-                    FetchAndPopulateSongLeaderboard(display, songId, difficulty, ViewTopParam, onDone);
+                    FetchAndPopulateSongLeaderboard(display, songId, difficulty, ViewTopParam, onDone, campaign);
                     return;
                 }
 
@@ -260,7 +272,7 @@ namespace ExScoringMod
                 DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX fetch #{requestVersion} ({view}) applying {response.entries?.Length ?? 0} row(s), requesterRank={response.requesterRank?.ToString() ?? "null"}.");
                 PopulateLeaderboardRows(display, response);
                 onDone?.Invoke(response);
-            });
+            }, campaign);
         }
 
         /// <summary>
