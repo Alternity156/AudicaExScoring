@@ -17,6 +17,7 @@ Grind-Mode
 ColoredChains
 AutoRecenterDisabler
 FollowCamera
+CustomCampaigns
 ```
 
 Functionality of these mods has been added as options.
