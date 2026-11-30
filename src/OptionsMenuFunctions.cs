@@ -50,6 +50,9 @@ namespace ExScoringMod
         public static bool chainSustainTestMode;
         public static float arrowWidth;
         public static float arrowLength;
+        public static readonly string[] ChainArrowStyleOptions = { "Line", "Node" };
+        public static int chainArrowStyle;
+        public static float nodeArrowLength;
         public static float chainArrowMinPitchDistance;
         public static float chainArrowMaxSimultaneous;
         public static bool enableChainArrow;
@@ -829,6 +832,28 @@ namespace ExScoringMod
         {
             arrowLength = value;
             Config.UpdateArrowLength(value);
+        }
+
+        public static void GetChainArrowStyle()
+        {
+            chainArrowStyle = Config.ChainArrowStyle;
+        }
+
+        public static void SetChainArrowStyle(int value)
+        {
+            chainArrowStyle = value;
+            Config.UpdateChainArrowStyle(value);
+        }
+
+        public static void GetNodeArrowLength()
+        {
+            nodeArrowLength = Config.NodeArrowLength;
+        }
+
+        public static void SetNodeArrowLength(float value)
+        {
+            nodeArrowLength = value;
+            Config.UpdateNodeArrowLength(value);
         }
 
         public static void GetChainArrowMinPitchDistance()

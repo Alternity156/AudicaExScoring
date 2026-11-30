@@ -604,6 +604,8 @@ namespace ExScoringMod
                 OptionsMenuFunctions.GetChainLineColorMode();
                 OptionsMenuFunctions.GetArrowWidth();
                 OptionsMenuFunctions.GetArrowLength();
+                OptionsMenuFunctions.GetChainArrowStyle();
+                OptionsMenuFunctions.GetNodeArrowLength();
                 OptionsMenuFunctions.GetChainArrowMinPitchDistance();
                 OptionsMenuFunctions.GetChainArrowMaxSimultaneous();
                 OptionsMenuFunctions.GetChainSustainLook();
@@ -615,6 +617,18 @@ namespace ExScoringMod
                     () => OptionsMenuFunctions.enableChainArrow,
                     v => { OptionsMenuFunctions.enableChainArrow = v; OptionsMenuFunctions.SetEnableChainArrow(v); });
                 OptionsMenuClone.AddRow(enableToggle);
+
+                var arrowStyleCycle = OptionsMenuClone.CreateCycle(0, "Arrow Style", OptionsMenuFunctions.ChainArrowStyleOptions,
+                    () => OptionsMenuFunctions.chainArrowStyle,
+                    v => { OptionsMenuFunctions.chainArrowStyle = v; OptionsMenuFunctions.SetChainArrowStyle(v); },
+                    0,
+                    "Line: an arrow drawn on the chain line. Node: each chain node is shaped as an arrow pointing at the next node");
+                var nodeLengthSlider = OptionsMenuClone.CreateSlider(1, "Node Arrow Length",
+                    () => OptionsMenuFunctions.nodeArrowLength,
+                    v => { OptionsMenuFunctions.nodeArrowLength = v; OptionsMenuFunctions.SetNodeArrowLength(v); },
+                    1.2f, 3f, 0.05f, 1.9f, "N2",
+                    "Node style only: how far the node's tip stretches, as a multiple of a normal node's point");
+                OptionsMenuClone.AddRow(arrowStyleCycle, nodeLengthSlider);
 
                 var arrowColorCycle = OptionsMenuClone.CreateCycle(0, "Arrow Color", OptionsMenuFunctions.ArrowColorOptions,
                     () => OptionsMenuFunctions.arrowColorMode,

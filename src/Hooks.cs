@@ -2664,6 +2664,14 @@ namespace ExScoringMod
                     return;
                 }
 
+                // Node style: the nodes themselves are the arrows (ChainArrow.UpdateNodeArrow),
+                // so no arrow is drawn on the line.
+                if (Config.ChainArrowStyle == 1)
+                {
+                    ChainArrow.Hide(__instance);
+                    return;
+                }
+
                 // Grid-based "too short to bother" filter — chart data (pitch/gridOffset),
                 // not live world position, so it's unaffected by view direction or by
                 // whatever distance a mapper placed this particular note at.
@@ -2714,6 +2722,35 @@ namespace ExScoringMod
             public static void Postfix(Target __instance, Target.TargetBehavior behavior, Target.TargetHandType handType)
             {
                 ChainArrow.CacheHandType(__instance, handType);
+            }
+        }
+
+        // Node style chain arrow: records every target by cue index (so a node can find the next
+        // node's target) and sets chain nodes up for reshaping. See ChainArrow "Node style".
+        [HarmonyPatch(typeof(Target), "InitFromSpawner", new Type[] { typeof(TargetSpawner.SpawnInfo), typeof(SongCues.Cue) })]
+        public static class TargetInitFromSpawnerNodeArrowPatch
+        {
+            public static void Postfix(Target __instance, SongCues.Cue cue)
+            {
+                try
+                {
+                    ChainArrow.RegisterNodeTarget(__instance, cue);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[ChainArrow] RegisterNodeTarget failed: " + e);
+                }
+            }
+        }
+
+        // Node style chain arrow: turns each chain node into a kite pointing at the next node.
+        // Returns at once for anything that isn't a registered chain node.
+        [HarmonyPatch(typeof(Target), "Update", new Type[0])]
+        public static class TargetUpdateNodeArrowPatch
+        {
+            public static void Postfix(Target __instance)
+            {
+                ChainArrow.UpdateNodeArrow(__instance);
             }
         }
 

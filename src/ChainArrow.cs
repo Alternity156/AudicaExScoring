@@ -1,4 +1,6 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using UnhollowerBaseLib;
 using UnityEngine;
 
 namespace ExScoringMod
@@ -193,6 +195,7 @@ namespace ExScoringMod
             HandTypeCache.Remove(id);
             ArrowCache.Remove(id);
             DefaultChainColors.Remove(target.chainLine != null ? target.chainLine.GetInstanceID() : -1);
+            ForgetNodeTarget(target);
         }
 
         /// <summary>
@@ -262,7 +265,15 @@ namespace ExScoringMod
             if (cue == null || cue.chainPrevious == null)
                 return false; // nothing to compare against; don't skip
 
-            float dist = Vector2.Distance(GetGridCoordinates(cue), GetGridCoordinates(cue.chainPrevious));
+            return IsGridSegmentTooShort(cue, cue.chainPrevious);
+        }
+
+        /// <summary>True when two cues are closer on the grid than Config.ChainArrowMinPitchDistance.</summary>
+        public static bool IsGridSegmentTooShort(SongCues.Cue a, SongCues.Cue b)
+        {
+            if (a == null || b == null)
+                return false;
+            float dist = Vector2.Distance(GetGridCoordinates(a), GetGridCoordinates(b));
             return dist < Config.ChainArrowMinPitchDistance;
         }
 
@@ -299,6 +310,342 @@ namespace ExScoringMod
             int index = sDensityIndexThisFrame++;
 
             return (index % (sDensitySkipLevel + 1)) == 0;
+        }
+
+        // ══════════════════════════════════════════════════════════════════
+        //  Node style: the chain node itself is shaped as an arrow
+        // ══════════════════════════════════════════════════════════════════
+        //
+        // The node's mesh (Box001) is a flat diamond, 0.97 wide and 0.06 thick, with its four
+        // points on the mesh's +-X and +-Y axes (UnityExplorer dump, 2026-11-30). A shared copy of it
+        // is turned into a kite: every vertex with x > 0 has its x multiplied by
+        // Config.NodeArrowLength (the tip), every vertex with x < 0 by NodeBackScale (a short back),
+        // and the top and bottom points (x = 0) stay put. Thickness, bevel and UVs are untouched, so
+        // the node keeps the game's own material, colour and animation.
+        //
+        // Each frame (Target.Update postfix) the node's own localRotation is turned about its Z
+        // axis so the mesh's +X (the tip) points at the next node of the chain, measured in the
+        // targetholder's space so the node stays flat to the player. The node's animation doesn't
+        // drive its root rotation (localEuler stayed 0 all along the flight in the dump), so
+        // nothing overwrites it. The tail node (no chainNext) points the way the chain came in.
+        //
+        // A node that's filtered out (Min Node Distance / Max Simultaneous), or any node while the
+        // style is Line or the arrow is off, gets its original mesh and an identity rotation back.
+        // Chain sustain tails (ChainSustain.cs) keep their own look and are never reshaped.
+
+        /// <summary>The back point of the kite, as a multiple of the diamond's normal point.</summary>
+        private const float NodeBackScale = 0.55f;
+
+        public static bool NodeStyleActive => Config.EnableChainArrow && Config.ChainArrowStyle == 1;
+
+        private class NodeState
+        {
+            public MeshFilter Filter;
+            public Mesh OriginalMesh;
+            public bool IsKite;
+            public bool HasDir;
+            public Vector2 LastDirLocal;
+        }
+
+        private class KiteMesh
+        {
+            public Mesh Mesh;
+            public Vector3[] SrcVerts;
+            public Vector3[] SrcNormals;
+            public float BuiltLength = -1f;
+        }
+
+        // Keyed by the node Target's instance ID.
+        private static readonly Dictionary<int, NodeState> NodeStates = new Dictionary<int, NodeState>();
+        // Every spawned target by its cue index, so a node can find the target of cue.chainNext / chainPrevious.
+        private static readonly Dictionary<int, Target> TargetsByCueIndex = new Dictionary<int, Target>();
+        // One kite per original mesh (keyed by the original's instance ID), shared by every node.
+        private static readonly Dictionary<int, KiteMesh> KiteMeshes = new Dictionary<int, KiteMesh>();
+
+        private static bool sNodeErrorLogged;
+        private static bool sUnreadableLogged;
+
+        /// <summary>Called from Target.InitFromSpawner (postfix) for every target.</summary>
+        public static void RegisterNodeTarget(Target target, SongCues.Cue cue)
+        {
+            if (target == null || cue == null)
+                return;
+
+            TargetsByCueIndex[cue.index] = target;
+
+            int id = target.GetInstanceID();
+            NodeStates.TryGetValue(id, out NodeState existing);
+
+            // A reused target: put it back to a plain diamond before anything else.
+            if (existing != null && existing.IsKite)
+                SetDiamond(target, existing);
+
+            bool isNode = cue.behavior == Target.TargetBehavior.Chain && !ChainSustain.IsChainSustain(cue);
+            if (!isNode)
+            {
+                if (existing != null)
+                    NodeStates.Remove(id);
+                return;
+            }
+
+            MeshFilter mf = target.GetComponent<MeshFilter>();
+            if (mf == null || mf.sharedMesh == null)
+            {
+                NodeStates.Remove(id);
+                return;
+            }
+
+            NodeState st = existing ?? new NodeState();
+            st.Filter = mf;
+            st.OriginalMesh = mf.sharedMesh;
+            st.IsKite = false;
+            st.HasDir = false;
+            st.LastDirLocal = Vector2.zero;
+            NodeStates[id] = st;
+        }
+
+        private static void ForgetNodeTarget(Target target)
+        {
+            NodeStates.Remove(target.GetInstanceID());
+
+            var cue = target.mCue;
+            if (cue != null && TargetsByCueIndex.TryGetValue(cue.index, out Target mapped)
+                && mapped != null && mapped.Pointer == target.Pointer)
+            {
+                TargetsByCueIndex.Remove(cue.index);
+            }
+        }
+
+        /// <summary>Called from Target.Update (postfix) for every target; does nothing for non-nodes.</summary>
+        public static void UpdateNodeArrow(Target target)
+        {
+            if (target == null)
+                return;
+            if (!NodeStates.TryGetValue(target.GetInstanceID(), out NodeState st))
+                return;
+
+            try
+            {
+                if (!NodeStyleActive)
+                {
+                    if (st.IsKite)
+                        SetDiamond(target, st);
+                    return;
+                }
+
+                SongCues.Cue cue = target.mCue;
+                if (cue == null)
+                    return;
+
+                SongCues.Cue next = cue.chainNext;
+                SongCues.Cue prev = cue.chainPrevious;
+
+                // Same filters as the line arrow, on the segment the node points along.
+                SongCues.Cue other = next ?? prev;
+                if (other != null && IsGridSegmentTooShort(cue, other))
+                {
+                    if (st.IsKite) SetDiamond(target, st);
+                    return;
+                }
+
+                if (!ShouldShowArrowForDensity())
+                {
+                    if (st.IsKite) SetDiamond(target, st);
+                    return;
+                }
+
+                if (!TryGetNodeDirection(target, st, next, prev, out Vector2 dirLocal))
+                {
+                    if (st.IsKite) SetDiamond(target, st);
+                    return;
+                }
+
+                Mesh kite = GetKiteMesh(st.OriginalMesh);
+                if (kite == null)
+                {
+                    if (st.IsKite) SetDiamond(target, st);
+                    return;
+                }
+
+                if (!st.IsKite || st.Filter.sharedMesh == null || st.Filter.sharedMesh.Pointer != kite.Pointer)
+                    st.Filter.sharedMesh = kite;
+                st.IsKite = true;
+
+                float angle = Mathf.Atan2(dirLocal.y, dirLocal.x) * 57.29578f; // Mathf.Rad2Deg is stripped from the unhollowed Mathf
+                target.transform.localRotation = Quaternion.Euler(0f, 0f, angle);
+
+                st.LastDirLocal = dirLocal;
+                st.HasDir = true;
+            }
+            catch (Exception e)
+            {
+                if (!sNodeErrorLogged)
+                {
+                    sNodeErrorLogged = true;
+                    DebugLog.Log("[ChainArrow] Node arrow update failed (logged once): " + e);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The way the node's tip should point, in the node's parent (targetholder) space, XY only.
+        /// Order: the next node's live position; the last direction used; the way the chain came in
+        /// (previous target's live position, then the node's own chain line). The tail has no next
+        /// node, so it uses the way in, then its last direction.
+        /// </summary>
+        private static bool TryGetNodeDirection(Target target, NodeState st, SongCues.Cue next, SongCues.Cue prev, out Vector2 dirLocal)
+        {
+            dirLocal = Vector2.zero;
+            Transform tr = target.transform;
+            Vector3 pos = tr.position;
+
+            if (next != null)
+            {
+                if (TryGetLiveTarget(next.index, out Target nextTarget)
+                    && ToLocalDir(tr, nextTarget.transform.position - pos, out dirLocal))
+                    return true;
+
+                if (st.HasDir)
+                {
+                    dirLocal = st.LastDirLocal;
+                    return true;
+                }
+            }
+
+            if (prev != null && TryGetLiveTarget(prev.index, out Target prevTarget)
+                && ToLocalDir(tr, pos - prevTarget.transform.position, out dirLocal))
+                return true;
+
+            LineRenderer chain = target.chainLine;
+            if (chain != null && chain.positionCount >= 2)
+            {
+                Vector3 p0 = chain.GetPosition(0);
+                Vector3 p1 = chain.GetPosition(1);
+                if (!chain.useWorldSpace)
+                {
+                    p0 = chain.transform.TransformPoint(p0);
+                    p1 = chain.transform.TransformPoint(p1);
+                }
+                if (ToLocalDir(tr, p1 - p0, out dirLocal))
+                    return true;
+            }
+
+            if (st.HasDir)
+            {
+                dirLocal = st.LastDirLocal;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool ToLocalDir(Transform node, Vector3 worldDir, out Vector2 dirLocal)
+        {
+            Transform space = node.parent;
+            Vector3 l = space != null ? space.InverseTransformDirection(worldDir) : worldDir;
+            dirLocal = new Vector2(l.x, l.y);
+            if (dirLocal.sqrMagnitude < 1e-10f)
+                return false;
+            dirLocal.Normalize();
+            return true;
+        }
+
+        private static bool TryGetLiveTarget(int cueIndex, out Target target)
+        {
+            if (TargetsByCueIndex.TryGetValue(cueIndex, out target) && target != null)
+            {
+                var cue = target.mCue;
+                if (cue != null && cue.index == cueIndex && target.gameObject.activeInHierarchy)
+                    return true;
+            }
+            target = null;
+            return false;
+        }
+
+        private static void SetDiamond(Target target, NodeState st)
+        {
+            if (st.Filter != null && st.OriginalMesh != null)
+                st.Filter.sharedMesh = st.OriginalMesh;
+            target.transform.localRotation = Quaternion.identity;
+            st.IsKite = false;
+        }
+
+        private static Mesh GetKiteMesh(Mesh original)
+        {
+            if (original == null)
+                return null;
+
+            int key = original.GetInstanceID();
+            if (!KiteMeshes.TryGetValue(key, out KiteMesh km) || km.Mesh == null)
+            {
+                if (!original.isReadable)
+                {
+                    if (!sUnreadableLogged)
+                    {
+                        sUnreadableLogged = true;
+                        DebugLog.Log("[ChainArrow] Chain node mesh '" + original.name + "' isn't readable, node arrows disabled");
+                    }
+                    return null;
+                }
+
+                km = new KiteMesh();
+                km.Mesh = UnityEngine.Object.Instantiate(original);
+                km.Mesh.name = original.name + "_ExNodeArrow";
+                km.Mesh.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                Il2CppStructArray<Vector3> v = original.vertices;
+                km.SrcVerts = new Vector3[v.Length];
+                for (int i = 0; i < v.Length; i++) km.SrcVerts[i] = v[i];
+
+                Il2CppStructArray<Vector3> n = original.normals;
+                int nCount = n != null ? n.Length : 0;
+                km.SrcNormals = new Vector3[nCount];
+                for (int i = 0; i < nCount; i++) km.SrcNormals[i] = n[i];
+
+                KiteMeshes[key] = km;
+                DebugLog.Log("[ChainArrow] Built node arrow mesh from '" + original.name + "' (" + km.SrcVerts.Length + " vertices)");
+            }
+
+            float length = Mathf.Clamp(Config.NodeArrowLength, 1f, 5f);
+            if (Mathf.Abs(km.BuiltLength - length) > 0.0001f)
+                ReshapeKite(km, length);
+
+            return km.Mesh;
+        }
+
+        /// <summary>
+        /// Stretches the +X half of the diamond by `length` and the -X half by NodeBackScale.
+        /// Normals get the matching inverse scale on X (x / scale, renormalised) so the bevel
+        /// still lights correctly; for vertices on x = 0 the normal's own side decides the scale.
+        /// </summary>
+        private static void ReshapeKite(KiteMesh km, float length)
+        {
+            int count = km.SrcVerts.Length;
+            var verts = new Il2CppStructArray<Vector3>(count);
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 p = km.SrcVerts[i];
+                float s = p.x > 0f ? length : NodeBackScale;
+                verts[i] = new Vector3(p.x * s, p.y, p.z);
+            }
+            km.Mesh.vertices = verts;
+
+            if (km.SrcNormals.Length == count)
+            {
+                var normals = new Il2CppStructArray<Vector3>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    Vector3 p = km.SrcVerts[i];
+                    Vector3 nrm = km.SrcNormals[i];
+                    float side = p.x != 0f ? p.x : nrm.x;
+                    float s = side > 0f ? length : (side < 0f ? NodeBackScale : 1f);
+                    normals[i] = new Vector3(nrm.x / s, nrm.y, nrm.z).normalized;
+                }
+                km.Mesh.normals = normals;
+            }
+
+            km.Mesh.RecalculateBounds();
+            km.BuiltLength = length;
         }
     }
 }
