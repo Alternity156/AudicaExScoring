@@ -1261,6 +1261,10 @@ namespace ExScoringMod
                     return;
                 }
 
+                // Logging only (HoldDiagnostics.cs): loudly reports a cue scored with data a real hit
+                // can't have (successTick 0, target gone, unfinished Hold, spawned twice). Changes nothing.
+                HoldDiagnostics.OnCueScored(cue);
+
                 // Everything that can throw happens BEFORE CommitExCue, which is the only place the
                 // max-possible scores and processedCuesIndexes change. If anything below fails, the cue
                 // is recorded once as a miss (matching what the server sees) instead of being retried
