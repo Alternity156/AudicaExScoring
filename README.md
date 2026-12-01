@@ -18,6 +18,7 @@ ColoredChains
 AutoRecenterDisabler
 FollowCamera
 CustomCampaigns
+ScoreOverlay
 ```
 
 Functionality of these mods has been added as options.
@@ -98,6 +99,8 @@ This mod uses code or concepts from other mods and software such as:
 [CustomCampaigns](https://github.com/Contiinuum/CustomCampaign) (Full mod support through the folder system)
 
 [FollowCamera](https://github.com/Contiinuum/AudicaFollowCamera) (Full mod support)
+
+[ScoreOverlay](https://github.com/octoberU/ScoreOverlay) (Full mod support)
 
 ## AI Disclosure
 AI was used in the making of this mod.
