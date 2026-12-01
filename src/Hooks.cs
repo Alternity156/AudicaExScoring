@@ -155,7 +155,10 @@ namespace ExScoringMod
                     SearchKeyboard.ForceClose();
 
                 if (state == MenuState.State.Launching)
+                {
                     CheckSelectionOnLaunch();
+                    LiveChartCues.PrecomputeMapStarThresholds();
+                }
 
                 // Per-song settings: applied when a song starts launching (before it loads, so it
                 // doesn't matter whether the game reads a value live or caches it at load), and
@@ -1293,6 +1296,126 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>
+        /// The cue objects of the chart being played (SongCues.I), by native pointer, so
+        /// GetScoreForCuePatch only treats calls on those as hits.
+        ///
+        /// ScoreData.GetScoreForCue(Cue, ...) has callers that are not hits:
+        /// StarThresholds.CalcMaxRawScore loads a fresh copy of the chart (SongCues.GetCuesInternal)
+        /// and calls GetScoreForCue(cue, 1, 1, 1) on every cue to get the max raw score. The mod
+        /// fills StarThresholds' memo for every song ID at load (SongListAssembler), so for normal
+        /// songs that never runs during play. A community map's leaderboard ID is not in the memo,
+        /// so native computes it mid-song on the first score change. The copies of a .mid map keep
+        /// the Cue constructor's index -1, successTick 0 and no target, and the first one used to
+        /// be recorded as a hit at about -(its tick) ms (run 6a435a28: -3200 ms).
+        ///
+        /// Built once per song from AudioDriver.StartPlaying (a load moment, never mid-song), with a
+        /// lazy build as a fallback. If the live chart can't be read, nothing is filtered (the old
+        /// behaviour), so a failure here can never drop real hits.
+        /// </summary>
+        internal static class LiveChartCues
+        {
+            private static readonly HashSet<IntPtr> pointers = new HashSet<IntPtr>();
+            private static bool built;
+            private static bool loggedIgnored;
+            private static bool loggedError;
+
+            public static bool IsLive(SongCues.Cue cue)
+            {
+                if (cue == null) return false;
+                if (cue.index < 0) return false; // the Cue constructor default: never a chart cue
+                if (!built) Build();
+                return pointers.Count == 0 || pointers.Contains(cue.Pointer);
+            }
+
+            public static void LogIgnored(SongCues.Cue cue)
+            {
+                if (loggedIgnored) return;
+                loggedIgnored = true;
+                DebugLog.Log($"[ExScoring] GetScoreForCue on a cue that isn't part of the live chart, ignored " +
+                             $"(index={cue.index} behavior={cue.behavior} handType={cue.handType} tick={cue.tick} " +
+                             $"successTick={cue.successTick} targetNull={cue.target == null}); " +
+                             $"live chart has {pointers.Count} cue(s). Further ones this song aren't logged.");
+            }
+
+            private static void Build()
+            {
+                built = true;
+                pointers.Clear();
+                loggedIgnored = false;
+
+                try
+                {
+                    SongCues songCues = SongCues.I;
+                    if (songCues == null) return;
+
+                    var cues = songCues.GetCues();
+                    if (cues == null) return;
+
+                    for (int i = 0; i < cues.Length; i++)
+                    {
+                        SongCues.Cue c = cues[i];
+                        if (c != null) pointers.Add(c.Pointer);
+                    }
+                }
+                catch (Exception e)
+                {
+                    pointers.Clear();
+                    if (!loggedError)
+                    {
+                        loggedError = true;
+                        DebugLog.Log($"[ExScoring] LiveChartCues: reading the live chart failed, not filtering: {e}");
+                    }
+                }
+            }
+
+            /// <summary>
+            /// On Launching (still on the loading transition, before any hit), asks StarThresholds
+            /// for the selected community map's max raw score once, so native's memo already has it
+            /// and CalcMaxRawScore (a full re-load and, for .mid maps, a MIDI re-parse of the chart)
+            /// doesn't run on the first hit mid-song. Normal songs are already in the memo
+            /// (SongListAssembler), so this only acts while a map is selected for the song launching.
+            /// The ID is the map's leaderboard ID (CommunityMapManager.EffectiveSongID, the same
+            /// string native's GetCurrentSongLeaderboardID builds). If native asks with a different
+            /// key, it just computes again mid-song, and IsLive still keeps those copies out of EX.
+            /// </summary>
+            public static void PrecomputeMapStarThresholds()
+            {
+                try
+                {
+                    if (!CommunityMapManager.IsActive) return;
+                    if (StarThresholds.I == null || KataConfig.I == null) return;
+
+                    SongList.SongData song = SongDataHolder.I != null ? SongDataHolder.I.songData : null;
+                    if (song == null) return;
+
+                    string mapId = CommunityMapManager.EffectiveSongID(song.songID);
+                    if (string.IsNullOrEmpty(mapId) || mapId == song.songID) return; // not this song's map
+
+                    KataConfig.Difficulty difficulty = KataConfig.I.GetDifficulty();
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    int maxRaw = StarThresholds.I.GetMaxRawScore(mapId, difficulty);
+                    watch.Stop();
+
+                    DebugLog.Log($"[ExScoring] Star thresholds for community map {mapId}/{difficulty} " +
+                                 $"precomputed on launch: max raw score {maxRaw} ({watch.Elapsed.TotalMilliseconds:0.0} ms).");
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log($"[ExScoring] Precomputing community map star thresholds failed: {e.Message}");
+                }
+            }
+
+            [HarmonyPatch(typeof(AudioDriver), "StartPlaying", new Type[0])]
+            private static class AudioDriver_StartPlaying_BuildLiveChartCues
+            {
+                private static void Postfix()
+                {
+                    Build();
+                }
+            }
+        }
+
         [HarmonyPatch(typeof(ScoreData), "GetScoreForCue", new Type[]
         {
             typeof(SongCues.Cue),
@@ -1310,11 +1433,17 @@ namespace ExScoringMod
                 ref float extra
                 )
             {
+                if (menuState != MenuState.State.Launched) return;
+
+                // Not a hit on the live chart (e.g. StarThresholds.CalcMaxRawScore's max-score pass
+                // over a freshly loaded copy of the chart): leave the call alone. See LiveChartCues.
+                if (!LiveChartCues.IsLive(cue)) return;
+
                 // Precise timing: link this frame's trigger press to the cue being scored, before
                 // anything below (or the Postfix) asks for its timing. Replaces the Gun.Fire patch.
-                if (menuState == MenuState.State.Launched) PreciseTiming.LinkPress(cue);
+                PreciseTiming.LinkPress(cue);
 
-                if (Config.LinearCalculation && menuState == MenuState.State.Launched)
+                if (Config.LinearCalculation)
                 {
                     timing = GetLinearTimingScore(GetTimingMsFromCue(cue));
                 }
@@ -1332,6 +1461,15 @@ namespace ExScoringMod
                 if (menuState != MenuState.State.Launched) return;
                 if (cue == null) return;
                 if (processedCuesIndexes.Contains(cue.index)) return;
+
+                // Only cue objects of the live chart are hits. ScoreData.GetScoreForCue is also called
+                // by StarThresholds.CalcMaxRawScore with (1, 1, 1) on every cue of a freshly loaded
+                // copy of the chart, which happens mid-song for community maps (see LiveChartCues).
+                if (!LiveChartCues.IsLive(cue))
+                {
+                    LiveChartCues.LogIgnored(cue);
+                    return;
+                }
 
                 if (ChainSustain.IsChainSustain(cue))
                 {
