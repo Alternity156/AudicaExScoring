@@ -578,6 +578,10 @@ namespace ExScoringMod
             }
 
             List<ManifestFile> files = manifest.files.Where(f => f != null && !string.IsNullOrEmpty(f.fileName)).ToList();
+            // Mod dlls bundled in a campaign package (e.g. Terra ships ArenaLoader, CustomCampaign…) are
+            // never downloaded: EX doesn't need them and code shouldn't come from a campaign download.
+            int skipped = files.RemoveAll(f => f.fileName.Trim().EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+            if (skipped > 0) DebugLog.Log(Tag + e.name + ": skipped " + skipped + " .dll file(s)");
             foreach (ManifestFile f in files)
             {
                 if (!IsSafeName(f.fileName) || string.IsNullOrEmpty(f.url) || string.IsNullOrEmpty(f.sha256))
