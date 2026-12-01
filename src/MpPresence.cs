@@ -272,13 +272,14 @@ namespace ExScoringMod
     ///    what this player sees), at most once per HeadshotSendCooldown. This player's own effect stays
     ///    the native one; the server never echoes it back. A v2.42 or older server drops it silently.
     ///  - Thrown guns (v2.48): one of this player's guns touching a shown remote avatar's head while
-    ///    thrown is a headshot on that player too. Checked in LateTick: the gun's solid tricks box,
+    ///    thrown is a headshot on that player too. Since v2.67 this includes the gun flying back to the
+    ///    hand after the throw is released (still on physics, reeling in), not only while it's held. Checked in LateTick: the gun's solid tricks box,
     ///    grown by ThrownHeadMargin (the head collider bounces the gun, so they never really overlap),
     ///    overlapped against the Player layer, plus a box sweep from last frame's position so a fast
     ///    gun can't pass through a head between frames. Only this player's guns against other players'
     ///    heads: the own head has no collider there, so a thrown gun never headshots its owner, and a
     ///    remote player's thrown gun hitting this player is reported by that player's client. Same
-    ///    guards and per-target cooldown as a shot; each gun then waits ThrownHeadshotCooldown before
+    ///    guards and per-target cooldown as a shot; each gun then waits ThrownHeadshotCooldown (0.5 s) before
     ///    it can headshot anyone again, so a gun floating around a head doesn't keep firing.
     ///  - This player hit: PostprocController.OnShotHead(position, null), exactly what shooting your
     ///    own head does (Ghidra: mShotHeadCountdown = 1 and one FMOD event; gun is unused).
@@ -412,7 +413,7 @@ namespace ExScoringMod
         private const float HeadshotMaxBoost = 4f;       // native exposure is 2^(4 c^2) = 16x at the start; capped so the avatar isn't pure white
         private const float HeadshotRayLength = 100f;
         private const float HeadshotSendCooldown = 0.15f; // per target; the server keeps 10/s anyway
-        private const float ThrownHeadshotCooldown = 1f;  // v2.48: per gun, after a thrown gun headshots someone
+        private const float ThrownHeadshotCooldown = 0.5f; // v2.48: per gun, after a thrown gun headshots someone (1 s before v2.67)
         private const float ThrownHeadMargin = 0.02f;     // v2.48: grows the gun's box so touching counts
         private const string ColorProperty = "_Color";
 
@@ -987,6 +988,7 @@ namespace ExScoringMod
         private static readonly bool[] thrownHeadHasLast = new bool[2];
         private static readonly float[] lastThrownHeadshot = { -100f, -100f };
         private static int thrownHeadshotsSent;
+        private static int returningHeadshotsSent; // v2.67: of thrownHeadshotsSent, those while the gun was flying back
         private static bool thrownHeadshotFailed;
 
         // v2.51 thrown-gun hits. Own gun poses per hand (the tricks/mesh pose, stamped with the same
@@ -3142,6 +3144,29 @@ namespace ExScoringMod
             if (t1 > enter) enter = t1;
             if (t2 < exit) exit = t2;
             return enter <= exit;
+        }
+
+        /// <summary>
+        /// v2.67, thrown-gun headshots only: the gun is out of the hand, either held in the throw
+        /// (IsThrown) or flying back after it's released. GetCurrentTrick only reports Throw while the
+        /// throw is held; once released the gun stays on physics and reels in (mRigidBodyReelIn 0 -> 1)
+        /// until EndThrowTrick puts it back, so IsUsingPhysics covers the return (as in GunTricks.cs).
+        /// returning is true for that second part.
+        /// </summary>
+        private static bool IsOutOfHand(Gun gun, out bool returning)
+        {
+            returning = false;
+            if (IsThrown(gun)) return true;
+            if (!IsAlive(gun)) return false;
+            try
+            {
+                returning = gun.rigidBody != null && gun.IsUsingPhysics();
+                return returning;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>The gun is out of the hand in a throw trick (Gun.GetCurrentTrick).</summary>
@@ -6452,7 +6477,7 @@ namespace ExScoringMod
             int customTemplates = 0;
             foreach (SlotTemplate entry in slotTemplates.Values) if (entry.Owned != null) customTemplates++;
             sb.AppendLine($"[MpPresence] cosmetics: connection={MpSession.CosmeticsEnabled} showCustom={Config.ShowCustomAvatars} templates={slotTemplates.Count} (custom {customTemplates}) failed={failedTemplates.Count} pendingLoads={pendingLoads.Count} loaded={customLoads} loadFailures={customLoadFailures}");
-            sb.AppendLine($"[MpPresence] headshots: connection={MpSession.HeadshotEnabled} effects={Config.HeadshotEffects} sounds={Config.HeadshotSounds} sent={headshotsSent} (own head {selfHeadshotsSent}, thrown gun {thrownHeadshotsSent}{(thrownHeadshotFailed ? " FAILED" : "")}) received={headshotsReceived} postproc={(IsAlive(postprocController) ? "found" : "not looked up / none")}");
+            sb.AppendLine($"[MpPresence] headshots: connection={MpSession.HeadshotEnabled} effects={Config.HeadshotEffects} sounds={Config.HeadshotSounds} sent={headshotsSent} (own head {selfHeadshotsSent}, thrown gun {thrownHeadshotsSent} (returning {returningHeadshotsSent}){(thrownHeadshotFailed ? " FAILED" : "")}) received={headshotsReceived} postproc={(IsAlive(postprocController) ? "found" : "not looked up / none")}");
             sb.AppendLine($"[MpPresence] my shots on others: rebounds={localRebounds} nativeBeamNotFound={localBeamsNotFound} gunHit connection={MpSession.GunHitEnabled} sent={gunHitsSent} received={gunHitsReceived}");
             sb.AppendLine($"[MpPresence] remote shots: rebounds={ricochetsShown} thrownGunHits={thrownGunHits} particle={(particleCallFailed ? "failed" : (particleCreateAndPlay != null ? "found" : "not looked up"))} thrown L={IsThrown(localGunL)} R={IsThrown(localGunR)}");
             sb.AppendLine($"[MpPresence] gun hit tests (v2.51): radius={ShotHitRadius * 100f} cm rewoundHits={rewoundHits} graze={grazeHits} swept={sweptHits} liveFallback={liveFallbackTests} history L={ownGunHistory[0].Count} R={ownGunHistory[1].Count}");
@@ -6578,7 +6603,8 @@ namespace ExScoringMod
 
         /// <summary>
         /// v2.48, from LateTick: did one of this player's thrown guns touch a shown remote avatar's head
-        /// this frame? The gun's solid tricks box, grown by ThrownHeadMargin, is overlapped against the
+        /// this frame? Since v2.67 "thrown" here means out of the hand (IsOutOfHand): held in the throw,
+        /// or flying back after it's released. The gun's solid tricks box, grown by ThrownHeadMargin, is overlapped against the
         /// Player layer where it is now, and swept from where it was last frame. Only a head counts
         /// (RemoteOwning skips the local guns and anything that isn't another player). After a hit,
         /// that gun waits ThrownHeadshotCooldown before it can headshot anyone again.
@@ -6593,7 +6619,7 @@ namespace ExScoringMod
             {
                 Gun gun = h == 0 ? localGunL : localGunR;
                 BoxCollider box = ThrownHeadBox(gun, h);
-                if (!allowed || box == null || !IsThrown(gun))
+                if (!allowed || box == null || !IsOutOfHand(gun, out bool returning))
                 {
                     thrownHeadHasLast[h] = false;
                     continue;
@@ -6652,10 +6678,11 @@ namespace ExScoringMod
                     }
                     if (victim == null) continue;
 
-                    if (SendHeadshotOn(victim, $"thrown {(h == 0 ? "left" : "right")} gun hit {victim.UserId}'s head"))
+                    if (SendHeadshotOn(victim, $"thrown {(h == 0 ? "left" : "right")} gun{(returning ? " (returning)" : "")} hit {victim.UserId}'s head"))
                     {
                         lastThrownHeadshot[h] = Time.unscaledTime;
                         thrownHeadshotsSent++;
+                        if (returning) returningHeadshotsSent++;
                     }
                 }
                 catch (Exception ex)
