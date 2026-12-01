@@ -642,6 +642,7 @@ namespace ExScoringMod
             OnlinePlayButton.Tick();
             FolderRowManager.TickSortLabels();
             FolderEditMode.Update(); // keeps the launch page hidden behind the Edit Custom Folders panel
+            ScoreOverlay.Tick(); // desktop score overlay fade, texts and shot fade-outs
 
             // Safety net: never let the search keyboard stay up during a song, even if it was
             // reopened mid-launch or the launch skipped MenuState.SetState.

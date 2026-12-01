@@ -875,6 +875,8 @@ namespace ExScoringMod
 
             new OptionsCategory(SpectatorCamera.CategoryId, "Spectator Camera", SpectatorCamera.BuildPage),
 
+            new OptionsCategory(ExScoring.ScoreOverlay.CategoryId, "Score Overlay", ExScoring.ScoreOverlay.BuildPage),
+
             new OptionsCategory("opt_data", "Data", () =>
             {
                 OptionsMenuFunctions.GetEnableRunDataSaving();

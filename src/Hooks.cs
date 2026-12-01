@@ -1122,6 +1122,8 @@ namespace ExScoringMod
             judgementScore += judgementCueScore;
 
             ClearCueAimCaches(cue.index);
+
+            ScoreOverlay.OnCueCommitted(exCue); // desktop overlay shots / averages (ScoreOverlay.cs), never throws
         }
 
         /// <summary>

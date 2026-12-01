@@ -322,6 +322,7 @@
     <Compile Include="src\RigJumpWatcher.cs" />
     <Compile Include="src\RunDataRecalculator.cs" />
     <Compile Include="src\RunDataSaveHandler.cs" />
+    <Compile Include="src\ScoreOverlay.cs" />
     <Compile Include="src\ScrollIndicator.cs" />
     <Compile Include="src\SearchKeyboard.cs" />
     <Compile Include="src\ServerCampaigns.cs" />

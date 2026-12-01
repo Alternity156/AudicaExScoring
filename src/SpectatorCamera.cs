@@ -984,7 +984,7 @@ namespace ExScoringMod
 
         private static void BuildFollowRows()
         {
-            OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, "Follow Camera <size=60%>by Continuum</size>"));
+            OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, "Follow Camera"));
 
             OptionsMenuClone.AddRow(
                 FollowSlider(0, "Position Speed", () => FollowPositionSpeed, v => FollowPositionSpeed = v,
