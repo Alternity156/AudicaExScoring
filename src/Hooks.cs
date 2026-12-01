@@ -1116,11 +1116,38 @@ namespace ExScoringMod
 
             processedCuesIndexes.Add(cue.index);
             exCues.Add(exCue);
+            if (CountsAsExMiss(exCue)) liveExMissCount++;
 
             exScore += exCueScore;
             judgementScore += judgementCueScore;
 
             ClearCueAimCaches(cue.index);
+        }
+
+        /// <summary>
+        /// EX misses committed so far this run, counted on the same cue types as
+        /// MpGameplay.CountMisses / the uploaded fullCombo flag (aim, chain start, hold, chain
+        /// sustain, melee). 0 means the run is still an EX full combo. Reset by ResetExScore().
+        /// Drives the on-gun FC ring (GunUpdate_HideMultiplierDisplay / MultiplierDisplayUpdate_FcOnly).
+        /// </summary>
+        public static int liveExMissCount = 0;
+
+        private static bool CountsAsExMiss(ExCue exCue)
+        {
+            if (exCue == null || !exCue.miss) return false;
+            switch (exCue.behavior)
+            {
+                case Target.TargetBehavior.Standard:
+                case Target.TargetBehavior.Horizontal:
+                case Target.TargetBehavior.Vertical:
+                case Target.TargetBehavior.ChainStart:
+                case Target.TargetBehavior.Hold:
+                case ChainSustain.Behavior:
+                case Target.TargetBehavior.Melee:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static void ClearCueAimCaches(int index)
@@ -1801,41 +1828,200 @@ namespace ExScoringMod
                 hud.pips.SetActive(true);
         }
 
-        // Hides the on-gun multiplier indicator (the floating "x2"/"x4" etc. readout spawned from
-        // Gun.multiplierDisplayPrefab) whenever ExType is on, and restores it when off — same
-        // self-correcting pattern as the ScoreKeeperDisplay multiplier hide above. Runs on Gun.Update
-        // (fires every frame for both hands), but only calls SetActive on the frame the state
-        // actually needs to change, rather than unconditionally every frame.
+        // ══════════════════════════════════════════════════════════════════
+        //  On-gun combo meter (MultiplierDisplay) in EX mode
+        // ══════════════════════════════════════════════════════════════════
+        //
+        // MultiplierDisplay (spawned from Gun.multiplierDisplayPrefab) has three parts, all driven
+        // by its own Update every frame through its fields (so the same on native and custom guns):
+        //   multiplier     TextMeshPro, the "x2"/"x4" readout       (child "multiplier")
+        //   streakFill     SpriteRenderer, the streak pie            (child "pie")
+        //   fullComboFill  SpriteRenderer, the full-combo ring       (child "fullcombo")
+        // Native Update (unless gameplay modifier 8 is on, which turns all three off) re-activates
+        // multiplier and streakFill, sets fullComboFill active = ScoreKeeper.mIsFullComboSoFar, and
+        // sets both fills to Repeat(streak, 10) / 10, or 1 when mMultiplier == 4.
+        //
+        // EX mode, during a song:
+        //   - while the run is still an EX full combo (liveExMissCount == 0): only the FC ring shows,
+        //     always completely full;
+        //   - from the first EX miss on: the whole display is hidden for the rest of the run.
+        // EX mode outside a song (menus, calibration): hidden, as before.
+        // EX mode off: native, untouched.
+
+        /// <summary>True while the gun's FC ring should show: EX mode, in a song, no EX miss yet.</summary>
+        private static bool ExFcMeterActive()
+        {
+            return ExStreakOverridesActive() && liveExMissCount == 0;
+        }
+
+        /// <summary>A MultiplierDisplay's root and three part GameObjects, looked up once.</summary>
+        private sealed class MultiplierDisplayParts
+        {
+            public GameObject root;
+            public GameObject multiplier;
+            public GameObject streak;
+            public GameObject fullCombo;
+
+            /// <summary>Hides the multiplier text and streak pie, shows the FC ring.</summary>
+            public void ShowFullComboOnly()
+            {
+                if (multiplier.activeSelf) multiplier.SetActive(false);
+                if (streak.activeSelf) streak.SetActive(false);
+                if (!fullCombo.activeSelf) fullCombo.SetActive(true);
+            }
+        }
+
+        // Keyed by the MultiplierDisplay's native pointer.
+        private static readonly Dictionary<IntPtr, MultiplierDisplayParts> multiplierDisplayParts = new Dictionary<IntPtr, MultiplierDisplayParts>();
+
+        /// <summary>
+        /// Parts for one display, or null when the display or any of its three fields is missing
+        /// (native Update would throw on a null field, so such a display is left entirely alone).
+        /// </summary>
+        private static MultiplierDisplayParts GetMultiplierDisplayParts(MultiplierDisplay md)
+        {
+            if ((object)md == null) return null;
+            IntPtr key = md.Pointer;
+
+            if (multiplierDisplayParts.TryGetValue(key, out MultiplierDisplayParts parts))
+            {
+                if (parts == null) return null;
+                if (parts.root != null && parts.multiplier != null && parts.streak != null && parts.fullCombo != null)
+                    return parts;
+                multiplierDisplayParts.Remove(key); // something destroyed: look it up again
+            }
+
+            try
+            {
+                TextMeshPro text = md.multiplier;
+                SpriteRenderer streak = md.streakFill;
+                SpriteRenderer fullCombo = md.fullComboFill;
+                if (text == null || streak == null || fullCombo == null)
+                {
+                    multiplierDisplayParts[key] = null;
+                    return null;
+                }
+
+                parts = new MultiplierDisplayParts
+                {
+                    root = md.gameObject,
+                    multiplier = text.gameObject,
+                    streak = streak.gameObject,
+                    fullCombo = fullCombo.gameObject
+                };
+                multiplierDisplayParts[key] = parts;
+                return parts;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Shows or hides the whole on-gun display: native with EX off, and in EX mode only while
+        /// ExFcMeterActive. Runs on Gun.Update (every frame, both hands) but only calls SetActive on
+        /// the frame the state actually changes. A hidden display doesn't run its own Update, so the
+        /// frame it's turned back on in EX mode the text and pie are hidden here first; otherwise the
+        /// native "x1" could flash for a frame at song start.
+        /// </summary>
         [HarmonyPatch(typeof(Gun), "Update")]
         private static class GunUpdate_HideMultiplierDisplay
         {
-            // Keyed by the gun's native pointer, and the display's GameObject is what's kept, so a
-            // frame costs one dictionary lookup and one activeSelf read (no managed allocation).
-            private static readonly Dictionary<IntPtr, GameObject> multiplierDisplayCache = new Dictionary<IntPtr, GameObject>();
+            // Keyed by the gun's native pointer; a frame costs one dictionary lookup and one
+            // activeSelf read (no managed allocation).
+            private static readonly Dictionary<IntPtr, MultiplierDisplayParts> gunDisplayCache = new Dictionary<IntPtr, MultiplierDisplayParts>();
 
             private static void Postfix(Gun __instance)
             {
                 if ((object)__instance == null) return;
                 IntPtr key = __instance.Pointer;
 
-                if (!multiplierDisplayCache.TryGetValue(key, out GameObject display) || display == null)
+                if (!gunDisplayCache.TryGetValue(key, out MultiplierDisplayParts parts) || parts == null || parts.root == null)
                 {
                     MultiplierDisplay md = __instance.GetComponentInChildren<MultiplierDisplay>();
-                    display = md != null ? md.gameObject : null;
-                    multiplierDisplayCache[key] = display;
+                    parts = GetMultiplierDisplayParts(md);
+                    if (parts == null && md != null)
+                    {
+                        // Display without all three fields: keep the old behaviour (whole object
+                        // hidden in EX mode) through a root-only entry.
+                        parts = new MultiplierDisplayParts { root = md.gameObject };
+                    }
+                    gunDisplayCache[key] = parts;
                 }
 
-                if ((object)display == null) return;
+                if (parts == null || (object)parts.root == null) return;
 
-                bool shouldBeActive = !Config.ExType;
+                bool fcMeter = ExFcMeterActive();
+                bool shouldBeActive = !Config.ExType || (fcMeter && (object)parts.fullCombo != null);
                 try
                 {
-                    if (display.activeSelf != shouldBeActive)
-                        display.SetActive(shouldBeActive);
+                    if (parts.root.activeSelf != shouldBeActive)
+                    {
+                        if (shouldBeActive && fcMeter) parts.ShowFullComboOnly();
+                        parts.root.SetActive(shouldBeActive);
+                    }
                 }
                 catch
                 {
-                    multiplierDisplayCache.Remove(key); // destroyed: looked up again next frame
+                    gunDisplayCache.Remove(key); // destroyed: looked up again next frame
+                }
+            }
+        }
+
+        /// <summary>
+        /// EX full-combo ring. Native Update fills the ring by streak progress and only reaches 1
+        /// at x4, so the Prefix hands native a multiplier of 4 for the call (same trick as
+        /// ScoreKeeperIncreaseStreakPatch) and the ring is drawn completely full. The Postfix
+        /// restores the real multiplier, then hides the text and pie native just re-activated and
+        /// forces the ring on. The EX miss count decides FC, not native's mIsFullComboSoFar. If
+        /// native turned everything off (gameplay modifier 8), it's left that way.
+        /// Once the EX full combo breaks, the Gun.Update hook hides the whole display, so this
+        /// stops running until the next run.
+        /// </summary>
+        [HarmonyPatch(typeof(MultiplierDisplay), "Update")]
+        private static class MultiplierDisplayUpdate_FcOnly
+        {
+            private static bool overriding = false;
+            private static int savedMultiplier;
+
+            private static void Prefix(MultiplierDisplay __instance)
+            {
+                overriding = false;
+                if (!ExFcMeterActive()) return;
+
+                ScoreKeeper scoreKeeper = ScoreKeeper.I;
+                if (scoreKeeper == null) return;
+
+                // Native would throw on a missing field; don't touch the multiplier in that case.
+                if (GetMultiplierDisplayParts(__instance) == null) return;
+
+                savedMultiplier = scoreKeeper.mMultiplier;
+                scoreKeeper.mMultiplier = 4;
+                overriding = true;
+            }
+
+            private static void Postfix(MultiplierDisplay __instance)
+            {
+                if (!overriding) return;
+                overriding = false;
+
+                ScoreKeeper scoreKeeper = ScoreKeeper.I;
+                if (scoreKeeper != null) scoreKeeper.mMultiplier = savedMultiplier;
+
+                MultiplierDisplayParts parts = GetMultiplierDisplayParts(__instance);
+                if (parts == null) return;
+
+                try
+                {
+                    // Native's non-modifier branch always re-activates the text; still off here
+                    // means modifier 8 hid the whole display on purpose.
+                    if (!parts.multiplier.activeSelf) return;
+                    parts.ShowFullComboOnly();
+                }
+                catch
+                {
+                    multiplierDisplayParts.Remove(__instance.Pointer);
                 }
             }
         }

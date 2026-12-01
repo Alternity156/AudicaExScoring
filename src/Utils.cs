@@ -50,6 +50,7 @@ namespace ExScoringMod
             processedCuesIndexes.Clear();
             AutoRestart.Reset();
             exCues.Clear();
+            liveExMissCount = 0; // gun FC ring (Hooks.cs) comes back for the new run
             runSaved = false;
             currentRunFailed = false;
             pauseCount = 0;
