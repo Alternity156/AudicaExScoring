@@ -4,26 +4,63 @@ namespace ExScoringMod
 {
     public partial class ExScoring : MelonMod
     {
+        // ScoreKeeperDisplayUpdate runs every frame. The texts are still set every frame (native may
+        // write its own score into the same fields), but they are only built when they change: the
+        // percentage string when the percentage changes, and the top score text once per song,
+        // difficulty and run instead of a song ID lookup and a key string every frame
+        // (claude/Chain-Lag-Findings.md).
+        private static float hudPercent = float.NaN;
+        private static string hudPercentText = "";
+
+        private static string hudHighText;            // top score text, once known for:
+        private static SongList.SongData hudHighSong; //   this song
+        private static KataConfig.Difficulty hudHighDifficulty;
+        private static string hudHighRunId;           //   and this run (a new run may have a new best)
+
         public static void ScoreKeeperDisplayUpdate(ScoreKeeperDisplay scoreKeeperDisplay)
         {
-            if (!KataConfig.I.practiceMode)
+            if (KataConfig.I.practiceMode) return;
+
+            float percentage = currentMaxPossibleJudgementScore > 0f
+                ? GetCurrentMaxPossibleJudgementPercentage()
+                : 0f;
+
+            if (percentage != hudPercent)
             {
-                float percentage = currentMaxPossibleJudgementScore > 0f
-                    ? GetCurrentMaxPossibleJudgementPercentage()
-                    : 0f;
-
-                scoreKeeperDisplay.scoreDisplay.text = percentage.ToString("F2") + "%";
-
-                if (scoreKeeperDisplay.highScoreDisplay != null)
-                    scoreKeeperDisplay.highScoreDisplay.text = GetExTopScoreDisplayText();
+                hudPercent = percentage;
+                hudPercentText = percentage.ToString("F2") + "%";
             }
+            scoreKeeperDisplay.scoreDisplay.text = hudPercentText;
+
+            if (scoreKeeperDisplay.highScoreDisplay != null)
+                scoreKeeperDisplay.highScoreDisplay.text = GetExTopScoreDisplayTextCached();
+        }
+
+        private static string GetExTopScoreDisplayTextCached()
+        {
+            KataConfig.Difficulty difficulty = KataConfig.I.GetDifficulty();
+            if (hudHighText != null && ReferenceEquals(hudHighSong, selectedSongData) &&
+                hudHighDifficulty == difficulty && hudHighRunId == currentRunId)
+                return hudHighText;
+
+            string text = GetExTopScoreDisplayText(out bool resolved);
+            if (resolved)
+            {
+                hudHighText = text;
+                hudHighSong = selectedSongData;
+                hudHighDifficulty = difficulty;
+                hudHighRunId = currentRunId;
+            }
+            return text;
         }
 
         // Reuses SongListHighScoreUI's exRowScoreCache/exRowScoreEmpty/exRowScoreLoading (keyed
         // songId|difficulty) and LoadRowScoreCoroutine as-is — it already no-ops safely when there's
-        // no bound song-list row, which is always the case here during gameplay.
-        private static string GetExTopScoreDisplayText()
+        // no bound song-list row, which is always the case here during gameplay. resolved is false
+        // while the load is in flight.
+        private static string GetExTopScoreDisplayText(out bool resolved)
         {
+            resolved = true;
             if (selectedSongData == null) return "";
 
             string songId = CommunityMapManager.EffectiveSongID(selectedSongData.songID); // community map → its own best
@@ -42,6 +79,7 @@ namespace ExScoringMod
                 MelonCoroutines.Start(LoadRowScoreCoroutine(songId, difficulty, key));
             }
 
+            resolved = false;
             return ""; // load in flight — resolves within a frame or two, picked up next Update
         }
 

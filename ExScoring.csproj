@@ -356,6 +356,7 @@
     <Compile Include="src\SpectatorTargets.cs" />
     <Compile Include="src\SpectatorWindow.cs" />
     <Compile Include="src\TargetIcons.cs" />
+    <Compile Include="src\TargetUpdateHooks.cs" />
     <Compile Include="src\TimingGraph.cs" />
     <Compile Include="src\TopScoreUI.cs" />
     <Compile Include="src\TrippyMenu.cs" />

@@ -21,9 +21,9 @@ namespace ExScoringMod
     ///  - Bug 2: Target.Update's chain branch (behavior 5) takes guns[0] for Either nodes, for the
     ///    trigger-held hit check, IsValidTarget, Fire(useChainBeam) and the break check. A chain
     ///    whose head was shot with the other gun breaks on its first node. Fix: during that one
-    ///    Target.Update call, put the gun that hit the chain head at guns[0] (Priority.First, so it
-    ///    also runs before ChainSustain's prefix, whose GetGunFor reads guns[0] for Either), and
-    ///    swap back in the postfix.
+    ///    Target.Update call, put the gun that hit the chain head at guns[0] (TargetUpdateHooks runs
+    ///    it before ChainSustain's prefix, whose GetGunFor reads guns[0] for Either), and swap back
+    ///    in the postfix.
     ///  - Bug 3: the chain-break particles use the left pool only for handType 2, so Either always
     ///    gets the right-hand colour. Fix: during the same call, when the owner is the left gun,
     ///    swap ParticlePoolManager's left/right failure pools.
@@ -40,9 +40,9 @@ namespace ExScoringMod
     ///  - Gun.FindBestIntersection postfix: which targets the gun's aim found that frame.
     ///  - Next frame (Gun.Update prefix): which target was hit (cue.success flipped and
     ///    gun.mLastShotTarget is that target), how the counters changed, and a verdict.
-    ///  - Target.Update postfix / OnDestroy prefix: each Either target's spawn, hit, miss,
-    ///    sustain break and end. Any target hit by a gun of the wrong hand is also logged
-    ///    (that would be the old OnHit-trampoline bug).
+    ///  - Target.Update postfix (via TargetUpdateHooks) / OnDestroy prefix: each Either target's
+    ///    spawn, hit, miss, sustain break and end. Any target hit by a gun of the wrong hand is
+    ///    logged when it is destroyed (that would be the old OnHit-trampoline bug).
     /// </summary>
     internal static class EitherHandTargets
     {
@@ -252,7 +252,7 @@ namespace ExScoringMod
         }
 
         /// <summary>Puts guns[] and the failure pools back. Safe to call any time.</summary>
-        private static void RestoreSwap()
+        internal static void RestoreSwap()
         {
             if (gunsSwapped)
             {
@@ -289,41 +289,37 @@ namespace ExScoringMod
             }
         }
 
-        // Prefix and postfix are separate classes so each gets its own class-level priority (the
-        // form ChainSustain uses). The prefix must run before ChainSustain.TargetUpdatePatch.
-        [HarmonyPatch(typeof(Target), "Update", new Type[0])]
-        [HarmonyPriority(Priority.First)]
-        private static class TargetUpdateSwapPatch
+        // Target.Update hooks: called from TargetUpdateHooks, which patches Target.Update only when
+        // a song needs it (Either chain nodes, chain sustains, node arrows, or this log with Either
+        // targets), and calls these only for the targets that need them. The swap prefix runs
+        // before ChainSustain's (its GetGunFor reads guns[0] for Either); the restore runs in its
+        // postfix after the node arrow, and at the start of every prefix.
+
+        /// <summary>Owner swap for an Either chain node, for the length of its Target.Update.</summary>
+        internal static void OnTargetUpdatePrefix(Target target)
         {
-            private static void Prefix(Target __instance)
+            try
             {
-                RestoreSwap(); // in case a previous call threw before its postfix
-                try
-                {
-                    if (__instance == null) return;
-                    SongCues.Cue cue = __instance.mCue;
-                    if (cue == null) return;
-                    ApplyChainSwap(__instance, cue);
-                }
-                catch (Exception e)
-                {
-                    RestoreSwap();
-                    DebugLog.Log(Tag + "chain owner swap failed: " + e);
-                }
+                SongCues.Cue cue = target.mCue;
+                if (cue == null) return;
+                ApplyChainSwap(target, cue);
+            }
+            catch (Exception e)
+            {
+                RestoreSwap();
+                DebugLog.Log(Tag + "chain owner swap failed: " + e);
             }
         }
 
-        [HarmonyPatch(typeof(Target), "Update", new Type[0])]
-        [HarmonyPriority(Priority.Last)]
-        private static class TargetUpdateRestorePatch
+        /// <summary>True while the diagnostic log is on (TargetUpdateHooks registers Either targets for it).</summary>
+        internal static bool LogEnabled => LogOn;
+
+        /// <summary>Lifecycle log for an Either target, every frame (after the swap restore).</summary>
+        internal static void TrackOnUpdate(Target target)
         {
-            private static void Postfix(Target __instance)
-            {
-                RestoreSwap();
-                if (!LogOn) return;
-                try { TrackTarget(__instance); }
-                catch (Exception e) { LogErrorOnce("track", e); }
-            }
+            if (!LogOn) return;
+            try { TrackTarget(target); }
+            catch (Exception e) { LogErrorOnce("track", e); }
         }
 
         // ══════════════════════════════════════════════════════════════════
@@ -357,17 +353,6 @@ namespace ExScoringMod
             if (t == null) return;
             SongCues.Cue cue = t.mCue;
             if (cue == null) return;
-
-            // Any target: a hit by the wrong hand's gun must never happen.
-            if (cue.success && cue.handType != Either && cue.behavior != Target.TargetBehavior.Dodge)
-            {
-                Gun shot = t.mShotByGun;
-                if (shot != null && shot.hand != cue.handType && ReportedWrongHand.Add(cue.Pointer))
-                {
-                    if (ReportedWrongHand.Count > 1024) ReportedWrongHand.Clear();
-                    DebugLog.Log(Tag + $"!! WRONG-HAND HIT ACCEPTED: cue {cue.index} {CueName(cue)} {cue.handType} hit by the {shot.hand} gun (tick {cue.tick})");
-                }
-            }
 
             if (!IsLoggedEither(cue)) return;
 
@@ -414,6 +399,18 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>A hit by the wrong hand's gun must never happen (the old OnHit-trampoline bug).</summary>
+        private static void CheckWrongHand(Target t, SongCues.Cue cue)
+        {
+            if (cue == null || !cue.success || cue.handType == Either || cue.behavior == Target.TargetBehavior.Dodge) return;
+            Gun shot = t.mShotByGun;
+            if (shot != null && shot.hand != cue.handType && ReportedWrongHand.Add(cue.Pointer))
+            {
+                if (ReportedWrongHand.Count > 1024) ReportedWrongHand.Clear();
+                DebugLog.Log(Tag + $"!! WRONG-HAND HIT ACCEPTED: cue {cue.index} {CueName(cue)} {cue.handType} hit by the {shot.hand} gun (tick {cue.tick})");
+            }
+        }
+
         [HarmonyPatch(typeof(Target), "OnDestroy", new Type[0])]
         private static class TargetOnDestroyPatch
         {
@@ -423,9 +420,14 @@ namespace ExScoringMod
                 {
                     if (__instance == null) return;
                     IntPtr key = __instance.Pointer;
-                    if (!Tracked.TryGetValue(key, out TrackedTarget tr)) return;
-                    Tracked.Remove(key);
+                    bool tracked = Tracked.TryGetValue(key, out TrackedTarget tr);
+                    if (tracked) Tracked.Remove(key);
                     if (!LogOn) return;
+
+                    // Any target, once, when it goes (it used to be checked every frame from a
+                    // Target.Update postfix on every target).
+                    CheckWrongHand(__instance, tracked ? tr.cue : __instance.mCue);
+                    if (!tracked) return;
 
                     SongCues.Cue cue = tr.cue;
                     if (cue == null) return;
@@ -539,7 +541,9 @@ namespace ExScoringMod
         {
             private static void Postfix(Gun __instance, Target target, bool __result)
             {
-                if (!LogOn || __instance == null || target == null) return;
+                // No Either target alive: nothing for a shot's evaluation to look for, so skip
+                // reading the cue (one managed allocation per call).
+                if (!LogOn || TargetUpdateHooks.LiveEitherTargets == 0 || __instance == null || target == null) return;
                 try
                 {
                     SongCues.Cue cue = target.mCue;
@@ -744,6 +748,16 @@ namespace ExScoringMod
         // ResetDarts isn't known yet, so a restart, rewind or practice jump is detected from the song
         // tick: on a jump, every Either dart is hidden and the scan restarts after the last cue that
         // is already past.
+        //
+        // The scan (2026-12-01): it used to start every frame from the last Either cue that got a
+        // dart, so on a song with few or no Either cues it re-read every cue from the start of the
+        // song, every frame (one managed wrapper per cue read, plus GetTicksLookahead). That grew
+        // through the song (dense chains = many cues) and was the progressive lag of
+        // claude/Chain-Lag-Findings.md: 5 ms a frame on average on Medusa. Now the cue array is read
+        // once when it changes (BuildDartCandidates: every cue's tick, and which cues are Either
+        // dart candidates). Each frame only the pending candidates are looked at (their lookahead is
+        // asked once), a candidate is dropped once its dart time has come, and a song with no
+        // candidate isn't scanned at all.
 
         private const int EitherDartPoolSize = 10;
         private const float JumpTicks = 960f;
@@ -755,6 +769,15 @@ namespace ExScoringMod
         private static IntPtr dartCuesPtr = IntPtr.Zero;
         private static float lastDartTick = float.NaN;
         private static bool dartPoolFailed;
+
+        // Per cue of the current array (BuildDartCandidates).
+        private static float[] dartTick = new float[0];
+        private static bool[] dartCandidate = new bool[0]; // Either cue that could get a dart
+        private static bool[] dartShootable = new bool[0]; // not a chain node, melee or dodge (any hand)
+        private static bool[] dartPending = new bool[0];  // candidate whose dart time hasn't come
+        private static float[] dartStart = new float[0];  // tick - lookahead, NaN until asked
+        private static int dartScanFrom;                  // no pending candidate before this index
+        private static int dartPendingCount;
 
         private static bool BuildEitherDartPool(CueDartManager manager)
         {
@@ -814,17 +837,57 @@ namespace ExScoringMod
             }
         }
 
-        /// <summary>After a jump: no darts for cues that are already past.</summary>
-        private static void ResyncEitherDarts(Il2CppReferenceArray<SongCues.Cue> cues, float now)
+        /// <summary>
+        /// New cue array: every cue's tick, and which are Either cues that could get a dart (not a
+        /// chain node, melee or dodge). Reads every cue once per song, not per frame.
+        /// </summary>
+        private static void BuildDartCandidates(Il2CppReferenceArray<SongCues.Cue> cues)
+        {
+            int n = cues.Length;
+            dartTick = new float[n];
+            dartCandidate = new bool[n];
+            dartShootable = new bool[n];
+            dartPending = new bool[n];
+            dartStart = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                SongCues.Cue c = cues[i];
+                if (c == null) { dartTick[i] = float.MaxValue; continue; }
+                dartTick[i] = c.tick;
+                int b = (int)c.behavior;
+                dartShootable[i] = b < 5 || b > 7;
+                dartCandidate[i] = c.handType == Either && dartShootable[i];
+            }
+        }
+
+        /// <summary>
+        /// For new cues and after a jump (either way): every candidate not yet past is pending
+        /// again, with its lookahead asked again; no darts for cues already past.
+        /// </summary>
+        private static void ResyncEitherDarts(float now)
         {
             HideEitherDarts();
             eitherCueIndex = -1;
-            for (int i = 0; i < cues.Length; i++)
+            dartPendingCount = 0;
+            dartScanFrom = -1;
+
+            int n = dartTick.Length;
+            for (int i = 0; i < n; i++)
             {
-                SongCues.Cue c = cues[i];
-                if (c == null || c.tick >= now) break;
-                eitherCueIndex = i;
+                bool past = dartTick[i] < now;
+                // The last cue already past (any hand) is where the chain of Either darts picks up
+                // from, as before (prevSame is only kept if that cue is Either).
+                if (past) eitherCueIndex = i;
+
+                dartStart[i] = float.NaN;
+                dartPending[i] = dartCandidate[i] && !past;
+                if (dartPending[i])
+                {
+                    dartPendingCount++;
+                    if (dartScanFrom < 0) dartScanFrom = i;
+                }
             }
+            if (dartScanFrom < 0) dartScanFrom = n;
         }
 
         [HarmonyPatch(typeof(CueDartManager), "Update", new Type[0])]
@@ -869,24 +932,38 @@ namespace ExScoringMod
             if (newCues || jumped)
             {
                 dartCuesPtr = cues.Pointer;
-                ResyncEitherDarts(cues, now);
+                if (newCues) BuildDartCandidates(cues);
+                ResyncEitherDarts(now);
                 if (jumped && LogOn) DebugLog.Log(Tag + $"cue darts: song jumped {lastDartTick:0} -> {now:0}, Either darts resynced");
             }
             lastDartTick = now;
+            if (dartPendingCount == 0) return; // no Either dart candidates left (or none at all)
 
-            int length = cues.Length;
-            int prevIndex = eitherCueIndex;
-            for (int i = eitherCueIndex + 1; i < length; i++)
+            int length = dartPending.Length;
+            if (length != cues.Length) return; // can't happen: the array pointer didn't change
+
+            for (int i = dartScanFrom; i < length; i++)
             {
-                SongCues.Cue cue = cues[i];
-                if (cue == null) { prevIndex = i; continue; }
+                if (!dartPending[i]) continue; // nothing read for anything else
 
-                float start = cue.tick - manager.GetTicksLookahead(cue);
-                int beh = (int)cue.behavior;
-                if (start <= now && cue.handType == Either && (beh < 5 || beh > 7) && manager.ShouldCreateDart(cue))
+                SongCues.Cue cue = null;
+                if (float.IsNaN(dartStart[i]))
+                {
+                    cue = cues[i];
+                    if (cue == null) { dartPending[i] = false; dartPendingCount--; continue; }
+                    dartStart[i] = dartTick[i] - manager.GetTicksLookahead(cue);
+                }
+                float start = dartStart[i];
+                if (start - 1920f > now) break;
+                if (start > now) continue; // not yet (lookaheads differ, so a later cue can be due first)
+
+                if (cue == null) cue = cues[i];
+                if (cue == null) { dartPending[i] = false; dartPendingCount--; continue; }
+
+                if (manager.ShouldCreateDart(cue))
                 {
                     CueDart dart = ClaimEitherDart();
-                    if (dart == null) return;
+                    if (dart == null) return; // pool gone with its scene: still pending, retried next frame
 
                     // The last Either cue that got a dart (after a resync, the index can be a cue of
                     // another hand: then there is none).
@@ -895,13 +972,13 @@ namespace ExScoringMod
 
                     // Same walk as native: back from the cue before this one, skipping cues on the
                     // same tick and chain nodes / melee / dodge (behavior 5-7), any hand.
+                    // Uses the arrays, so a walk back through a long chain reads no cue.
                     SongCues.Cue prevShootable = null;
-                    for (int j = prevIndex; j >= 0; j--)
+                    for (int j = i - 1; j >= 0; j--)
                     {
-                        SongCues.Cue p = cues[j];
-                        if (p == null) continue;
-                        int pb = (int)p.behavior;
-                        if (p.tick != cue.tick && (pb < 5 || pb > 7)) { prevShootable = p; break; }
+                        if (!dartShootable[j] || dartTick[j] == dartTick[i]) continue;
+                        prevShootable = cues[j];
+                        if (prevShootable != null) break;
                     }
 
                     dart.SetUpColors(Either); // picks up a colour changed since the pool was made
@@ -915,9 +992,12 @@ namespace ExScoringMod
                             $" [prev Either {(prevSame != null ? prevSame.index.ToString() : "none")}, prev shootable {(prevShootable != null ? prevShootable.index.ToString() : "none")}]");
                 }
 
-                prevIndex = i;
-                if (start - 1920f > now) break;
+                // Its dart time has come: dart made or not, it is never looked at again.
+                dartPending[i] = false;
+                dartPendingCount--;
             }
+
+            while (dartScanFrom < length && !dartPending[dartScanFrom]) dartScanFrom++;
         }
 
         // ══════════════════════════════════════════════════════════════════

@@ -200,6 +200,8 @@ namespace ExScoringMod
                 }
             }
 
+            TargetUpdateHooks.NoteLoadedCues(all);
+
             if (converted > 0 || testConverted > 0)
             {
                 DebugLog.Log($"{Tag}Loaded {converted} chain sustain(s), {testConverted} from test mode" +
@@ -237,69 +239,70 @@ namespace ExScoringMod
         /// original Update then runs its Hold branch this same frame and skips the chain branch (the
         /// behavior is 3 now); on failure the cue goes back to Chain and native carries on as usual.
         /// </summary>
-        [HarmonyPatch(typeof(Target), "Update", new Type[0])]
-        public static class TargetUpdatePatch
+        /// <remarks>
+        /// Called from TargetUpdateHooks' Target.Update prefix, only for targets spawned as chain
+        /// sustains. That hook is patched in on demand (songs with chain sustains), so songs without
+        /// them don't pay for a Target.Update patch (claude/Chain-Lag-Findings.md).
+        /// </remarks>
+        internal static void OnTargetUpdatePrefix(Target __instance)
         {
-            public static void Prefix(Target __instance)
+            SongCues.Cue cue = null;
+            bool switched = false;
+            try
             {
-                SongCues.Cue cue = null;
-                bool switched = false;
+                if (__instance == null) return;
+                cue = __instance.mCue;
+                if (cue == null || cue.meleeVelocityAmount != Marker) return; // cheap IsChainSustain
+                if (cue.behavior != Target.TargetBehavior.Chain || cue.success || cue.passed) return;
+
+                SongCues.Cue prev = cue.chainPrevious;
+                if (prev == null || !prev.success) return;
+
+                AudioDriver audio = AudioDriver.I;
+                ScoreKeeper keeper = ScoreKeeper.I;
+                if (audio == null || keeper == null) return;
+                float tick = audio.GetTick((AudioDriver.TickContext)1);
+                if (cue.tick > keeper.GetDeltaTick() * 0.5f + tick) return;
+
+                Gun gun = GetGunFor(cue.handType);
+                if (gun == null || !gun.IsTriggerHeld()) return;
+                if (!__instance.IsValidTarget(gun, 0, false)) return;
+
+                // Chain nodes get their Animation disabled once the chain head is hit (chain
+                // branch of Target.Update); OnHit's Hold branch plays the sustain clip on it.
+                Animation anim = __instance.mAnimation;
+                if (anim != null) anim.enabled = true;
+
+                cue.behavior = Target.TargetBehavior.Hold;
+                switched = true;
+                firingCueIndex = cue.index;
                 try
                 {
-                    if (__instance == null) return;
-                    cue = __instance.mCue;
-                    if (cue == null || cue.meleeVelocityAmount != Marker) return; // cheap IsChainSustain
-                    if (cue.behavior != Target.TargetBehavior.Chain || cue.success || cue.passed) return;
-
-                    SongCues.Cue prev = cue.chainPrevious;
-                    if (prev == null || !prev.success) return;
-
-                    AudioDriver audio = AudioDriver.I;
-                    ScoreKeeper keeper = ScoreKeeper.I;
-                    if (audio == null || keeper == null) return;
-                    float tick = audio.GetTick((AudioDriver.TickContext)1);
-                    if (cue.tick > keeper.GetDeltaTick() * 0.5f + tick) return;
-
-                    Gun gun = GetGunFor(cue.handType);
-                    if (gun == null || !gun.IsTriggerHeld()) return;
-                    if (!__instance.IsValidTarget(gun, 0, false)) return;
-
-                    // Chain nodes get their Animation disabled once the chain head is hit (chain
-                    // branch of Target.Update); OnHit's Hold branch plays the sustain clip on it.
-                    Animation anim = __instance.mAnimation;
-                    if (anim != null) anim.enabled = true;
-
-                    cue.behavior = Target.TargetBehavior.Hold;
-                    switched = true;
-                    firingCueIndex = cue.index;
-                    try
-                    {
-                        gun.Fire(__instance, __instance.transform.position, -1, false, true, null);
-                    }
-                    finally
-                    {
-                        firingCueIndex = -1;
-                    }
-
-                    if (cue.success)
-                    {
-                        // The chain branch no longer runs for this target (it's a Hold now), so the
-                        // chain line would stay frozen where it was: hide it and its arrow.
-                        LineRenderer line = __instance.chainLine;
-                        if (line != null) line.gameObject.SetActive(false);
-                        ChainArrow.Hide(__instance);
-                    }
-                    else
-                    {
-                        cue.behavior = Target.TargetBehavior.Chain;
-                    }
+                    gun.Fire(__instance, __instance.transform.position, -1, false, true, null);
                 }
-                catch (Exception e)
+                finally
                 {
-                    try { if (switched && cue != null && !cue.success) cue.behavior = Target.TargetBehavior.Chain; }
-                    catch { }
-                    DebugLog.Log(Tag + "chain sustain hit failed: " + e);
+                    firingCueIndex = -1;
                 }
+
+                if (cue.success)
+                {
+                    // The chain branch no longer runs for this target (it's a Hold now), so the
+                    // chain line would stay frozen where it was: hide it and its arrow.
+                    LineRenderer line = __instance.chainLine;
+                    if (line != null) line.gameObject.SetActive(false);
+                    ChainArrow.Hide(__instance);
+                }
+                else
+                {
+                    cue.behavior = Target.TargetBehavior.Chain;
+                }
+            }
+            catch (Exception e)
+            {
+                try { if (switched && cue != null && !cue.success) cue.behavior = Target.TargetBehavior.Chain; }
+                catch { }
+                DebugLog.Log(Tag + "chain sustain hit failed: " + e);
             }
         }
 

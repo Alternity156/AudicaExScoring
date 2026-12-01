@@ -47,12 +47,17 @@ namespace ExScoringMod
     /// everywhere, songs included. PlayerCorral.Recenter moves cameraRig, not this, so the joystick
     /// click still works.
     ///
+    /// During songs (MenuState Launched) only the pin runs: the transform watch and the overlap
+    /// snapshot are skipped (about 0.1 ms a frame, claude/Chain-Lag-Findings.md).
+    ///
     /// Logs through MelonLogger.Log directly, prefixed [RigJump], so it shows even with
     /// Options > Debug > Enable Logs off. It only writes on events, never every frame.
     /// Every line carries the menu state.
     /// </summary>
     internal static class RigJumpWatcher
     {
+        private static bool InSong => ExScoring.menuState == MenuState.State.Launched;
+
         private const float HeadJumpMeters = 0.25f;    // head tracking pose change in one frame
         private const float StaticMoveMeters = 0.01f;  // any other transform's local position
         private const float StaticTurnDegrees = 1f;    // any other transform's local rotation
@@ -189,6 +194,16 @@ namespace ExScoringMod
             try
             {
                 CheckPin("LateUpdate");
+
+                // During a song the pin still holds, but the overlap snapshot (a physics query and
+                // a collider array every frame) is skipped: the bug is a menu one, and a push in a
+                // song is still logged with what overlaps at the pushed and pinned poses.
+                if (InSong)
+                {
+                    if (lastOverlapFrame != -1) { lastFrameOverlaps.Clear(); lastOverlapFrame = -1; }
+                    return;
+                }
+
                 if (pinT != null && Time.frameCount != lastOverlapFrame)
                 {
                     lastOverlapFrame = Time.frameCount;
@@ -415,6 +430,15 @@ namespace ExScoringMod
                 MelonLogger.Log($"[RigJump] {(first ? "watching" : "hierarchy changed, now watching")} {Header()}" +
                                 $" | ranges gameplay {corral.rangeGameplay} shell {corral.rangeShell}\n{DumpChain()}");
                 SetUpPin(rig);
+            }
+
+            // During a song only the hierarchy and the pin are kept up to date; the per-transform
+            // watch (every transform from the head to the scene root, plus the ground, every frame)
+            // is for the menu bug. Sampling starts fresh after the song.
+            if (InSong)
+            {
+                haveSample = false;
+                return;
             }
 
             SampleGround();

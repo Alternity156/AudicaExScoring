@@ -758,7 +758,10 @@ namespace ExScoringMod
         {
             public static bool Prefix(Animation __instance, string animation)
             {
-                DebugLog.Log($"Animation.Play({animation}) on {__instance.gameObject.name} suppress={suppressShellPageAnimations}");
+                // Checked here so the message (and gameObject.name) isn't built on every call with logs
+                // off, and not logged during play (one line per hit popup; it's for the menu pages).
+                if (Config.DebugLogs && menuState != MenuState.State.Launched)
+                    DebugLog.Log($"Animation.Play({animation}) on {__instance.gameObject.name} suppress={suppressShellPageAnimations}");
                 if (suppressShellPageAnimations)
                 {
                     if (__instance.gameObject.name == "ShellPage_Launch")
@@ -1521,19 +1524,96 @@ namespace ExScoringMod
         [HarmonyPatch(typeof(ScoreKeeperDisplay), "Update")]
         private static class PatchScoreKeeperUpdate
         {
+            // Runs every frame: everything it touches is looked up once per ScoreKeeperDisplay and
+            // kept (HudCache), and only changed when it needs to (claude/Chain-Lag-Findings.md:
+            // walking the star arrays and searching for star_pips every frame cost ~0.35 ms).
             private static void Postfix(
                 ScoreKeeperDisplay __instance
                 )
             {
-                if (__instance.multiplierDisplay != null)
-                    __instance.multiplierDisplay.gameObject.SetActive(!Config.ExType);
+                if ((object)__instance == null) return;
+                HudCache hud = GetHudCache(__instance);
+                if (hud == null) return;
 
-                if (Config.ExType)
-                    HideScoreKeeperStarDisplay(__instance.starDisplay);
-                else
-                    ShowScoreKeeperStarPips(__instance.starDisplay);
+                try
+                {
+                    bool showMultiplier = !Config.ExType;
+                    if ((object)hud.multiplier != null && hud.multiplier.activeSelf != showMultiplier)
+                        hud.multiplier.SetActive(showMultiplier);
+
+                    if (Config.ExType)
+                        HideScoreKeeperStarDisplay(hud);
+                    else
+                        ShowScoreKeeperStarPips(hud);
+                }
+                catch (Exception e)
+                {
+                    // Something cached was destroyed: look everything up again next frame.
+                    hudCache = null;
+                    DebugLog.Log("[ScoreKeeperDisplay] HUD cache reset: " + e.Message);
+                    return;
+                }
 
                 if (Config.ExType) ScoreKeeperDisplayUpdate(__instance);
+            }
+        }
+
+        /// <summary>The gameplay HUD objects PatchScoreKeeperUpdate touches every frame.</summary>
+        private sealed class HudCache
+        {
+            public IntPtr displayPtr;
+            public GameObject multiplier;
+            public readonly List<GameObject> stars = new List<GameObject>();
+            // The meters (the ring showing progress to the next star) aren't a Behaviour, so they
+            // can't share one cached list type; they're read from the StarDisplay each frame, as
+            // before (a handful of reads).
+            public StarDisplay starDisplay;
+            public GameObject pips;
+        }
+
+        private static HudCache hudCache;
+
+        private static HudCache GetHudCache(ScoreKeeperDisplay display)
+        {
+            if (hudCache != null && hudCache.displayPtr == display.Pointer) return hudCache;
+
+            var c = new HudCache { displayPtr = display.Pointer };
+            try
+            {
+                var md = display.multiplierDisplay;
+                if (md != null) c.multiplier = md.gameObject;
+
+                StarDisplay stars = display.starDisplay;
+                if (stars != null)
+                {
+                    AddStarObjects(stars.starsEasy, c.stars);
+                    AddStarObjects(stars.starsNormal, c.stars);
+                    AddStarObjects(stars.starsHard, c.stars);
+                    AddStarObjects(stars.starsExpert, c.stars);
+                    AddStarObjects(stars.starsExpertGold, c.stars);
+                    c.starDisplay = stars;
+
+                    Transform pips = FindStarPips(stars.transform);
+                    if (pips != null) c.pips = pips.gameObject;
+                }
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log("[ScoreKeeperDisplay] HUD cache build failed: " + e.Message);
+                return null;
+            }
+
+            hudCache = c;
+            return c;
+        }
+
+        private static void AddStarObjects(Il2CppReferenceArray<GameObject> array, List<GameObject> into)
+        {
+            if (array == null) return;
+            for (int i = 0; i < array.Length; i++)
+            {
+                GameObject go = array[i];
+                if (go != null) into.Add(go);
             }
         }
 
@@ -1547,40 +1627,28 @@ namespace ExScoringMod
         /// individual tiers as score changes through the run, so we can't just hide once and stop
         /// checking.
         /// </summary>
-        private static void HideScoreKeeperStarDisplay(StarDisplay stars)
+        private static void HideScoreKeeperStarDisplay(HudCache hud)
         {
-            if (stars == null) return;
+            List<GameObject> stars = hud.stars;
+            for (int i = 0; i < stars.Count; i++)
+            {
+                if (stars[i].activeSelf)
+                    stars[i].SetActive(false);
+            }
 
-            HideStarArrayGuarded(stars.starsEasy);
-            HideStarArrayGuarded(stars.starsNormal);
-            HideStarArrayGuarded(stars.starsHard);
-            HideStarArrayGuarded(stars.starsExpert);
-            HideStarArrayGuarded(stars.starsExpertGold);
-
-            var meters = stars.starMeters;
+            var meters = (object)hud.starDisplay != null ? hud.starDisplay.starMeters : null;
             if (meters != null)
             {
                 for (int i = 0; i < meters.Length; i++)
                 {
-                    if (meters[i] != null && meters[i].enabled)
-                        meters[i].enabled = false;
+                    var meter = meters[i];
+                    if (meter != null && meter.enabled)
+                        meter.enabled = false;
                 }
             }
 
-            Transform pips = FindStarPips(stars.transform);
-            if (pips != null && pips.gameObject.activeSelf)
-                pips.gameObject.SetActive(false);
-        }
-
-        private static void HideStarArrayGuarded(Il2CppReferenceArray<GameObject> stars)
-        {
-            if (stars == null) return;
-
-            for (int i = 0; i < stars.Length; i++)
-            {
-                if (stars[i] != null && stars[i].activeSelf)
-                    stars[i].SetActive(false);
-            }
+            if ((object)hud.pips != null && hud.pips.activeSelf)
+                hud.pips.SetActive(false);
         }
 
         /// <summary>
@@ -1589,13 +1657,10 @@ namespace ExScoringMod
         /// own logic every frame once we stop hiding them, but pips would stay stuck hidden forever
         /// without this explicit reactivate once ExType goes back off.
         /// </summary>
-        private static void ShowScoreKeeperStarPips(StarDisplay stars)
+        private static void ShowScoreKeeperStarPips(HudCache hud)
         {
-            if (stars == null) return;
-
-            Transform pips = FindStarPips(stars.transform);
-            if (pips != null && !pips.gameObject.activeSelf)
-                pips.gameObject.SetActive(true);
+            if ((object)hud.pips != null && !hud.pips.activeSelf)
+                hud.pips.SetActive(true);
         }
 
         // Hides the on-gun multiplier indicator (the floating "x2"/"x4" etc. readout spawned from
@@ -1606,23 +1671,34 @@ namespace ExScoringMod
         [HarmonyPatch(typeof(Gun), "Update")]
         private static class GunUpdate_HideMultiplierDisplay
         {
-            private static readonly Dictionary<int, MultiplierDisplay> multiplierDisplayCache = new Dictionary<int, MultiplierDisplay>();
+            // Keyed by the gun's native pointer, and the display's GameObject is what's kept, so a
+            // frame costs one dictionary lookup and one activeSelf read (no managed allocation).
+            private static readonly Dictionary<IntPtr, GameObject> multiplierDisplayCache = new Dictionary<IntPtr, GameObject>();
 
             private static void Postfix(Gun __instance)
             {
-                int id = __instance.GetInstanceID();
+                if ((object)__instance == null) return;
+                IntPtr key = __instance.Pointer;
 
-                if (!multiplierDisplayCache.TryGetValue(id, out MultiplierDisplay display) || display == null)
+                if (!multiplierDisplayCache.TryGetValue(key, out GameObject display) || display == null)
                 {
-                    display = __instance.GetComponentInChildren<MultiplierDisplay>();
-                    multiplierDisplayCache[id] = display;
+                    MultiplierDisplay md = __instance.GetComponentInChildren<MultiplierDisplay>();
+                    display = md != null ? md.gameObject : null;
+                    multiplierDisplayCache[key] = display;
                 }
 
-                if (display == null) return;
+                if ((object)display == null) return;
 
                 bool shouldBeActive = !Config.ExType;
-                if (display.gameObject.activeSelf != shouldBeActive)
-                    display.gameObject.SetActive(shouldBeActive);
+                try
+                {
+                    if (display.activeSelf != shouldBeActive)
+                        display.SetActive(shouldBeActive);
+                }
+                catch
+                {
+                    multiplierDisplayCache.Remove(key); // destroyed: looked up again next frame
+                }
             }
         }
 
@@ -2704,95 +2780,9 @@ namespace ExScoringMod
             }
         }
 
-        [HarmonyPatch(typeof(Target), "UpdateChainLineAnim", new Type[] { typeof(float), typeof(float) })]
-        public static class TargetUpdateChainLineAnimPatch
-        {
-            public static void Postfix(Target __instance, float ticksUntil, float animationTime)
-            {
-                LineRenderer chain = __instance.chainLine;
-                if (chain == null || !chain.enabled || chain.positionCount < 2)
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-
-                Vector3 p0 = chain.GetPosition(0);
-                Vector3 p1 = chain.GetPosition(1);
-
-                Vector3 dir = p1 - p0;
-                float len = dir.magnitude;
-                if (len < 0.0001f)
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-                dir /= len;
-
-                Target.TargetHandType hand = ChainArrow.GetCachedHandType(__instance);
-
-                // Chain line color
-                Color chainColor = Config.ChainLineColorMode == 1
-                    ? ChainArrow.GetChainHandColor(hand)
-                    : ChainArrow.GetDefaultChainColor(chain);
-                ChainArrow.ApplyColor(chain, chainColor);
-
-                if (!Config.EnableChainArrow)
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-
-                // Node style: the nodes themselves are the arrows (ChainArrow.UpdateNodeArrow),
-                // so no arrow is drawn on the line.
-                if (Config.ChainArrowStyle == 1)
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-
-                // Grid-based "too short to bother" filter — chart data (pitch/gridOffset),
-                // not live world position, so it's unaffected by view direction or by
-                // whatever distance a mapper placed this particular note at.
-                if (ChainArrow.IsChainSegmentTooShort(__instance))
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-
-                // Concurrent-density thinning — once too many arrow-worthy chains are
-                // active in the same frame, skip every Nth one evenly.
-                if (!ChainArrow.ShouldShowArrowForDensity())
-                {
-                    ChainArrow.Hide(__instance);
-                    return;
-                }
-
-                LineRenderer arrow = ChainArrow.GetOrCreate(__instance);
-                if (arrow == null)
-                    return;
-
-                ChainArrow.SyncRevealAnimation(__instance, arrow, chain);
-
-                Vector3 mid = (p0 + p1) * 0.5f;
-                Vector3 perp = Vector3.Cross(dir, __instance.transform.forward).normalized;
-
-                float arrowSize = Mathf.Clamp(len * Config.ArrowLength, 0.02f, 0.5f);
-                Vector3 back = -dir * arrowSize;
-                Vector3 side = perp * arrowSize * 0.6f;
-
-                arrow.SetPosition(0, mid + back + side);
-                arrow.SetPosition(1, mid + dir * arrowSize);
-                arrow.SetPosition(2, mid + back - side);
-                arrow.widthMultiplier = Config.ArrowWidth;
-
-                Color arrowColor = Config.ArrowColorMode == 1
-                    ? ChainArrow.GetChainHandColor(hand)
-                    : Color.white;
-                ChainArrow.ApplyColor(arrow, arrowColor);
-
-                arrow.enabled = true;
-            }
-        }
+        // Chain line colour, line-style chain arrows and node-style chain arrows no longer patch
+        // Target.UpdateChainLineAnim / Target.Update here: see TargetUpdateHooks.cs (patched on
+        // demand) and ChainArrow.ApplySpawnColor / UpdateLineArrow / UpdateNodeArrow.
 
         [HarmonyPatch(typeof(Target), "OnCreated", new Type[] { typeof(Target.TargetBehavior), typeof(Target.TargetHandType) })]
         public static class TargetOnCreatedHandCachePatch
@@ -2818,17 +2808,6 @@ namespace ExScoringMod
                 {
                     DebugLog.Log("[ChainArrow] RegisterNodeTarget failed: " + e);
                 }
-            }
-        }
-
-        // Node style chain arrow: turns each chain node into a kite pointing at the next node.
-        // Returns at once for anything that isn't a registered chain node.
-        [HarmonyPatch(typeof(Target), "Update", new Type[0])]
-        public static class TargetUpdateNodeArrowPatch
-        {
-            public static void Postfix(Target __instance)
-            {
-                ChainArrow.UpdateNodeArrow(__instance);
             }
         }
 

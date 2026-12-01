@@ -34,7 +34,8 @@ namespace ExScoringMod
         public static string selectedSong;
         public static SongList.SongData selectedSongData;
 
-        public static List<int> processedCuesIndexes = new List<int>();
+        // HashSet: checked (Contains) for every scored cue; a List made that a scan of every cue so far.
+        public static HashSet<int> processedCuesIndexes = new HashSet<int>();
         public static List<ExCue> exCues = new List<ExCue>();
 
         /// <summary>

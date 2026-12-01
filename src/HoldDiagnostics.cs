@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Text;
 using Harmony;
 using MelonLoader;
 using UnityEngine;
@@ -23,6 +24,12 @@ namespace ExScoringMod
     ///
     /// Hooked from GetScoreForCuePatch.Postfix (Hooks.cs) via OnCueScored, on the first scoring of
     /// each cue only (after the processedCuesIndexes check).
+    ///
+    /// Recording (2026-12-01): events are kept as plain values in one list per run and only turned
+    /// into text when an anomaly is reported. They used to be formatted strings, five or so per
+    /// cue, kept for the whole run: on dense chain maps that was thousands of strings a minute,
+    /// a steady source of Mono collections, and a live heap that grew through the song
+    /// (claude/Chain-Lag-Findings.md). What a report prints is unchanged.
     /// </summary>
     internal static class HoldDiagnostics
     {
@@ -34,15 +41,50 @@ namespace ExScoringMod
         private const int MaxEventsPerCue = 32;
         private const int MaxTimelineEvents = 32;
 
-        private class CueHistory
+        private enum Kind : byte { Spawn, Hit, Failure, Complete, Destroy, Scored }
+
+        /// <summary>One recorded event: no references, so the list holding them is never scanned by the GC.</summary>
+        private struct Event
         {
-            public readonly List<string> events = new List<string>();
-            public int droppedEvents;
-            public int spawnCount;
-            public IntPtr firstCuePtr = IntPtr.Zero;
+            public int cueIndex;
+            public Kind kind;
+
+            // When.
+            public int frame;
+            public float realtime;
+            public float audioTick, scoringTick;
+            public bool ticksKnown;
+
+            // The cue (CueState).
+            public bool hasCue;
+            public long cuePtr;
+            public bool success, passed, spawned;
+            public float successTick, sustainPercent, aim;
+            public long cueTargetPtr;
+            public byte cueTarget; // 0 none, 1 alive, 2 destroyed
+
+            // The target (TargetState), for spawn / hit / complete / destroy.
+            public bool hasTarget;
+            public long targetPtr;
+            public bool sustaining, sustainFailed, isCueTarget;
+
+            // Extras.
+            public int spawnNumber;
+            public long firstCuePtr;     // spawn: another Cue object than the first spawn's, else 0
+            public int gunHand;          // hit: -1 = unknown
+            public bool pass, failedDodge;
         }
 
-        private static readonly Dictionary<int, CueHistory> histories = new Dictionary<int, CueHistory>();
+        private struct CueInfo
+        {
+            public int eventCount;
+            public int droppedEvents;
+            public int spawnCount;
+            public long firstCuePtr;
+        }
+
+        private static readonly List<Event> events = new List<Event>(4096);
+        private static readonly Dictionary<int, CueInfo> cueInfo = new Dictionary<int, CueInfo>();
         private static readonly List<string> timeline = new List<string>();
         private static readonly HashSet<string> reported = new HashSet<string>();
         private static readonly List<int> anomalyIndexes = new List<int>();
@@ -61,50 +103,57 @@ namespace ExScoringMod
             try
             {
                 EnsureRun();
-                Record(cue, "SCORED " + CueState(cue));
+                Event ev = NewEvent(cue, Kind.Scored);
+                Record(ev);
 
-                var reasons = new List<string>();
+                List<string> reasons = null;
 
-                if (!cue.success)
-                    reasons.Add("cue.success is false");
+                if (!ev.success)
+                    Add(ref reasons, "cue.success is false");
 
-                if (cue.successTick <= 0f)
-                    reasons.Add($"successTick is {cue.successTick:0.##} (OnHit always writes the scoring tick)");
+                if (ev.successTick <= 0f)
+                    Add(ref reasons, $"successTick is {ev.successTick:0.##} (OnHit always writes the scoring tick)");
 
                 float nativeMs = ExScoring.GetNativeTimingMsFromCue(cue);
                 if (Math.Abs(nativeMs) > ImplausibleTimingMs)
-                    reasons.Add($"native timing {nativeMs:0.##} ms (impossible for a hit)");
+                    Add(ref reasons, $"native timing {nativeMs:0.##} ms (impossible for a hit)");
 
-                Target target = cue.target;
-                if ((object)target == null)
+                if (ev.cueTarget == 0)
                 {
-                    reasons.Add("cue.target is not set");
+                    Add(ref reasons, "cue.target is not set");
                 }
-                else if (target == null)
+                else if (ev.cueTarget == 2)
                 {
-                    reasons.Add($"cue.target {Ptr(target.Pointer)} is destroyed");
+                    Add(ref reasons, $"cue.target {Ptr(ev.cueTargetPtr)} is destroyed");
                 }
                 else
                 {
+                    Target target = cue.target;
                     SongCues.Cue targetCue = target.mCue;
                     if ((object)targetCue == null || targetCue.Pointer != cue.Pointer)
-                        reasons.Add($"cue.target {Ptr(target.Pointer)} belongs to another cue ({DescribeCue(targetCue)})");
+                        Add(ref reasons, $"cue.target {Ptr(ev.cueTargetPtr)} belongs to another cue ({DescribeCue(targetCue)})");
                 }
 
                 // A broken Hold is recorded as a miss by OnFailure first (processedCuesIndexes),
                 // so a Hold that gets here was completed and should be at 1.
-                if (cue.behavior == Target.TargetBehavior.Hold && cue.sustainPercent < 1f)
-                    reasons.Add($"Hold scored with sustainPercent {cue.sustainPercent:0.###} (not finished)");
+                if (cue.behavior == Target.TargetBehavior.Hold && ev.sustainPercent < 1f)
+                    Add(ref reasons, $"Hold scored with sustainPercent {ev.sustainPercent:0.###} (not finished)");
 
-                if (histories.TryGetValue(cue.index, out CueHistory h) && h.spawnCount != 1)
-                    reasons.Add($"spawned {h.spawnCount} time(s) this run");
+                if (cueInfo.TryGetValue(cue.index, out CueInfo info) && info.spawnCount != 1)
+                    Add(ref reasons, $"spawned {info.spawnCount} time(s) this run");
 
-                if (reasons.Count > 0) Report(cue, "scored", reasons);
+                if (reasons != null) Report(cue, "scored", reasons);
             }
             catch (Exception e)
             {
                 LogErrorOnce(e);
             }
+        }
+
+        private static void Add(ref List<string> list, string s)
+        {
+            if (list == null) list = new List<string>();
+            list.Add(s);
         }
 
         // ── Recording ──
@@ -113,25 +162,81 @@ namespace ExScoringMod
         {
             if (historyRunId == ExScoring.currentRunId) return;
             historyRunId = ExScoring.currentRunId;
-            histories.Clear();
+            events.Clear();
+            cueInfo.Clear();
             timeline.Clear();
             reported.Clear();
             anomalyIndexes.Clear();
         }
 
-        private static void Record(SongCues.Cue cue, string what)
+        /// <summary>An event with the time and the cue's state filled in (CueState).</summary>
+        private static Event NewEvent(SongCues.Cue c, Kind kind)
         {
-            if (!histories.TryGetValue(cue.index, out CueHistory h))
+            var ev = new Event
             {
-                h = new CueHistory();
-                histories[cue.index] = h;
+                cueIndex = c.index,
+                kind = kind,
+                frame = Time.frameCount,
+                realtime = Time.realtimeSinceStartup,
+                gunHand = -1
+            };
+
+            try
+            {
+                AudioDriver a = AudioDriver.I;
+                if (a != null)
+                {
+                    ev.audioTick = a.GetTick(AudioDriver.TickContext.Audio);
+                    ev.scoringTick = a.GetTick(AudioDriver.TickContext.Scoring);
+                    ev.ticksKnown = true;
+                }
             }
-            if (h.events.Count >= MaxEventsPerCue)
+            catch
             {
-                h.droppedEvents++;
+                // printed as "?"
+            }
+
+            ev.hasCue = true;
+            ev.cuePtr = c.Pointer.ToInt64();
+            ev.success = c.success;
+            ev.passed = c.passed;
+            ev.spawned = c.spawned;
+            ev.successTick = c.successTick;
+            ev.sustainPercent = c.sustainPercent;
+            ev.aim = c.aim;
+
+            Target t = c.target;
+            if ((object)t == null) ev.cueTarget = 0;
+            else
+            {
+                ev.cueTargetPtr = t.Pointer.ToInt64();
+                ev.cueTarget = t == null ? (byte)2 : (byte)1;
+            }
+            return ev;
+        }
+
+        /// <summary>Fills in TargetState.</summary>
+        private static void AddTarget(ref Event ev, Target t)
+        {
+            ev.hasTarget = true;
+            ev.targetPtr = t.Pointer.ToInt64();
+            ev.sustaining = t.mIsSustaining;
+            ev.sustainFailed = t.mSustainFailed;
+            ev.isCueTarget = ev.cueTarget != 0 && ev.cueTargetPtr == ev.targetPtr;
+        }
+
+        private static void Record(Event ev)
+        {
+            cueInfo.TryGetValue(ev.cueIndex, out CueInfo info);
+            if (info.eventCount >= MaxEventsPerCue)
+            {
+                info.droppedEvents++;
+                cueInfo[ev.cueIndex] = info;
                 return;
             }
-            h.events.Add(Now() + " " + what);
+            info.eventCount++;
+            cueInfo[ev.cueIndex] = info;
+            events.Add(ev);
         }
 
         private static void AddTimeline(string what)
@@ -156,11 +261,12 @@ namespace ExScoringMod
                                  $"nativeTiming={SafeNativeMs(cue)} ms");
             foreach (string r in reasons) MelonLogger.LogError(Tag + "  reason: " + r);
 
-            if (histories.TryGetValue(cue.index, out CueHistory h))
+            if (cueInfo.TryGetValue(cue.index, out CueInfo info) && info.eventCount > 0)
             {
-                MelonLogger.LogError(Tag + $"  history of cue index {cue.index} ({h.events.Count} event(s)" +
-                                     (h.droppedEvents > 0 ? $", {h.droppedEvents} more not kept" : "") + "):");
-                foreach (string e in h.events) MelonLogger.LogError(Tag + "    " + e);
+                MelonLogger.LogError(Tag + $"  history of cue index {cue.index} ({info.eventCount} event(s)" +
+                                     (info.droppedEvents > 0 ? $", {info.droppedEvents} more not kept" : "") + "):");
+                foreach (Event ev in events)
+                    if (ev.cueIndex == cue.index) MelonLogger.LogError(Tag + "    " + Format(ev));
             }
             else
             {
@@ -175,29 +281,71 @@ namespace ExScoringMod
             MelonLogger.LogError(Tag + "=============================================================");
         }
 
-        // ── Formatting ──
+        // ── Formatting (only when reporting) ──
+
+        /// <summary>The same text the old string-recording version stored.</summary>
+        private static string Format(Event ev)
+        {
+            var sb = new StringBuilder();
+            sb.Append(When(ev.frame, ev.realtime, ev.ticksKnown, ev.audioTick, ev.scoringTick)).Append(' ');
+            switch (ev.kind)
+            {
+                case Kind.Spawn:
+                    sb.Append($"SPAWN #{ev.spawnNumber} ").Append(TargetState(ev)).Append(" | ").Append(CueState(ev));
+                    if (ev.firstCuePtr != 0) sb.Append($" | DIFFERENT Cue object than the first spawn ({Ptr(ev.firstCuePtr)})");
+                    break;
+                case Kind.Hit:
+                    sb.Append($"HIT by {GunHandName(ev.gunHand)} gun, ").Append(TargetState(ev)).Append(" | ").Append(CueState(ev));
+                    break;
+                case Kind.Failure:
+                    sb.Append($"FAILURE pass={ev.pass} failedDodge={ev.failedDodge} | ").Append(CueState(ev));
+                    break;
+                case Kind.Complete:
+                    sb.Append("COMPLETE ").Append(TargetState(ev)).Append(" | ").Append(CueState(ev));
+                    break;
+                case Kind.Destroy:
+                    sb.Append("DESTROY ").Append(TargetState(ev));
+                    break;
+                case Kind.Scored:
+                    sb.Append("SCORED ").Append(CueState(ev));
+                    break;
+            }
+            return sb.ToString();
+        }
+
+        private static string GunHandName(int hand) =>
+            hand < 0 ? "?" : ((Target.TargetHandType)hand).ToString();
+
+        private static string When(int frame, float realtime, bool ticksKnown, float audio, float scoring)
+        {
+            string a = ticksKnown ? audio.ToString("0.##") : "?";
+            string s = ticksKnown ? scoring.ToString("0.##") : "?";
+            return $"[frame {frame}, {realtime:0.000}s, audioTick {a}, scoringTick {s}]";
+        }
 
         private static string Now()
         {
-            string audio = "?";
-            string scoring = "?";
+            float audio = 0f, scoring = 0f;
+            bool known = false;
             try
             {
                 AudioDriver a = AudioDriver.I;
                 if (a != null)
                 {
-                    audio = a.GetTick(AudioDriver.TickContext.Audio).ToString("0.##");
-                    scoring = a.GetTick(AudioDriver.TickContext.Scoring).ToString("0.##");
+                    audio = a.GetTick(AudioDriver.TickContext.Audio);
+                    scoring = a.GetTick(AudioDriver.TickContext.Scoring);
+                    known = true;
                 }
             }
             catch
             {
                 // leave "?"
             }
-            return $"[frame {Time.frameCount}, {Time.realtimeSinceStartup:0.000}s, audioTick {audio}, scoringTick {scoring}]";
+            return When(Time.frameCount, Time.realtimeSinceStartup, known, audio, scoring);
         }
 
-        private static string Ptr(IntPtr p) => "0x" + p.ToInt64().ToString("X");
+        private static string Ptr(IntPtr p) => Ptr(p.ToInt64());
+        private static string Ptr(long p) => "0x" + p.ToString("X");
 
         private static string DescribeCue(SongCues.Cue c)
         {
@@ -205,25 +353,23 @@ namespace ExScoringMod
             return $"cue {Ptr(c.Pointer)} index {c.index} tick {c.tick}";
         }
 
-        private static string DescribeTarget(Target t)
+        private static string DescribeCueTarget(Event ev)
         {
-            if ((object)t == null) return "none";
-            return t == null ? Ptr(t.Pointer) + " (destroyed)" : Ptr(t.Pointer);
+            if (ev.cueTarget == 0) return "none";
+            return ev.cueTarget == 2 ? Ptr(ev.cueTargetPtr) + " (destroyed)" : Ptr(ev.cueTargetPtr);
         }
 
-        private static string CueState(SongCues.Cue c)
+        private static string CueState(Event ev)
         {
-            return $"cue {Ptr(c.Pointer)}: success={c.success} passed={c.passed} spawned={c.spawned} " +
-                   $"successTick={c.successTick:0.##} sustainPercent={c.sustainPercent:0.###} " +
-                   $"aim={c.aim:0.###} target={DescribeTarget(c.target)}";
+            return $"cue {Ptr(ev.cuePtr)}: success={ev.success} passed={ev.passed} spawned={ev.spawned} " +
+                   $"successTick={ev.successTick:0.##} sustainPercent={ev.sustainPercent:0.###} " +
+                   $"aim={ev.aim:0.###} target={DescribeCueTarget(ev)}";
         }
 
-        private static string TargetState(Target t, SongCues.Cue c)
+        private static string TargetState(Event ev)
         {
-            Target cueTarget = (object)c != null ? c.target : null;
-            bool isCueTarget = (object)cueTarget != null && cueTarget.Pointer == t.Pointer;
-            return $"target {Ptr(t.Pointer)}: sustaining={t.mIsSustaining} sustainFailed={t.mSustainFailed} " +
-                   $"isCueTarget={isCueTarget}";
+            return $"target {Ptr(ev.targetPtr)}: sustaining={ev.sustaining} sustainFailed={ev.sustainFailed} " +
+                   $"isCueTarget={ev.isCueTarget}";
         }
 
         private static string SafeNativeMs(SongCues.Cue cue)
@@ -250,21 +396,22 @@ namespace ExScoringMod
                 try
                 {
                     EnsureRun();
-                    if (!histories.TryGetValue(cue.index, out CueHistory h))
-                    {
-                        h = new CueHistory();
-                        histories[cue.index] = h;
-                    }
-                    h.spawnCount++;
-                    bool otherCueObject = h.firstCuePtr != IntPtr.Zero && h.firstCuePtr != cue.Pointer;
-                    if (h.firstCuePtr == IntPtr.Zero) h.firstCuePtr = cue.Pointer;
+                    cueInfo.TryGetValue(cue.index, out CueInfo info);
+                    info.spawnCount++;
+                    long cuePtr = cue.Pointer.ToInt64();
+                    bool otherCueObject = info.firstCuePtr != 0 && info.firstCuePtr != cuePtr;
+                    if (info.firstCuePtr == 0) info.firstCuePtr = cuePtr;
+                    cueInfo[cue.index] = info;
 
-                    Record(cue, $"SPAWN #{h.spawnCount} {TargetState(__instance, cue)} | {CueState(cue)}" +
-                                (otherCueObject ? $" | DIFFERENT Cue object than the first spawn ({Ptr(h.firstCuePtr)})" : ""));
+                    Event ev = NewEvent(cue, Kind.Spawn);
+                    AddTarget(ref ev, __instance);
+                    ev.spawnNumber = info.spawnCount;
+                    if (otherCueObject) ev.firstCuePtr = info.firstCuePtr;
+                    Record(ev);
 
-                    if (h.spawnCount > 1)
+                    if (info.spawnCount > 1)
                     {
-                        var reasons = new List<string> { $"cue index {cue.index} spawned {h.spawnCount} times this run" };
+                        var reasons = new List<string> { $"cue index {cue.index} spawned {info.spawnCount} times this run" };
                         if (otherCueObject) reasons.Add("the spawns use different Cue objects for the same index");
                         Report(cue, "spawned again", reasons);
                     }
@@ -287,8 +434,10 @@ namespace ExScoringMod
                     SongCues.Cue cue = __instance.mCue;
                     if (cue == null) return;
                     EnsureRun();
-                    string hand = gun != null ? gun.hand.ToString() : "?";
-                    Record(cue, $"HIT by {hand} gun, {TargetState(__instance, cue)} | {CueState(cue)}");
+                    Event ev = NewEvent(cue, Kind.Hit);
+                    AddTarget(ref ev, __instance);
+                    ev.gunHand = gun != null ? (int)gun.hand : -1;
+                    Record(ev);
                 }
                 catch (Exception e)
                 {
@@ -306,7 +455,10 @@ namespace ExScoringMod
                 try
                 {
                     EnsureRun();
-                    Record(cue, $"FAILURE pass={pass} failedDodge={failedDodge} | {CueState(cue)}");
+                    Event ev = NewEvent(cue, Kind.Failure);
+                    ev.pass = pass;
+                    ev.failedDodge = failedDodge;
+                    Record(ev);
                 }
                 catch (Exception e)
                 {
@@ -326,7 +478,9 @@ namespace ExScoringMod
                     SongCues.Cue cue = __instance.mCue;
                     if (cue == null) return;
                     EnsureRun();
-                    Record(cue, $"COMPLETE {TargetState(__instance, cue)} | {CueState(cue)}");
+                    Event ev = NewEvent(cue, Kind.Complete);
+                    AddTarget(ref ev, __instance);
+                    Record(ev);
                 }
                 catch (Exception e)
                 {
@@ -343,10 +497,12 @@ namespace ExScoringMod
                 if ((object)__instance == null) return;
                 try
                 {
+                    if (historyRunId != ExScoring.currentRunId) return; // scene teardown after the run
                     SongCues.Cue cue = __instance.mCue;
                     if (cue == null) return;
-                    if (historyRunId != ExScoring.currentRunId) return; // scene teardown after the run
-                    Record(cue, $"DESTROY {TargetState(__instance, cue)}");
+                    Event ev = NewEvent(cue, Kind.Destroy);
+                    AddTarget(ref ev, __instance);
+                    Record(ev);
                 }
                 catch (Exception e)
                 {

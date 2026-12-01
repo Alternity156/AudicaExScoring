@@ -33,21 +33,24 @@ namespace ExScoringMod
         private class GunThrowState
         {
             public float originalThrowBoost = -1f;
+            public float appliedThrowBoost = -1f;
             public bool hasSavedPosition;
             public Vector3 savedPosition;
             public bool wasHolding;
             public float releaseDistance;
         }
 
-        private static readonly Dictionary<int, GunThrowState> gunThrowStates = new Dictionary<int, GunThrowState>();
+        // Keyed by the gun's native pointer: no call into the game to find it (Gun.Update runs
+        // every frame for both guns).
+        private static readonly Dictionary<System.IntPtr, GunThrowState> gunThrowStates = new Dictionary<System.IntPtr, GunThrowState>();
 
         private static GunThrowState GetGunThrowState(Gun gun)
         {
-            int id = gun.GetInstanceID();
-            if (!gunThrowStates.TryGetValue(id, out GunThrowState state))
+            System.IntPtr key = gun.Pointer;
+            if (!gunThrowStates.TryGetValue(key, out GunThrowState state))
             {
                 state = new GunThrowState();
-                gunThrowStates[id] = state;
+                gunThrowStates[key] = state;
             }
             return state;
         }
@@ -97,9 +100,15 @@ namespace ExScoringMod
             {
                 GunThrowState state = GetGunThrowState(__instance);
 
-                // Throw Speed: kThrowBoost is read by the launch code inside this Update.
+                // Throw Speed: kThrowBoost is read by the launch code inside this Update. Only
+                // written when the value changes (it's the same every frame unless the setting moves).
                 if (state.originalThrowBoost < 0f) state.originalThrowBoost = __instance.kThrowBoost;
-                __instance.kThrowBoost = state.originalThrowBoost * (Config.ThrowSpeed / 100f);
+                float boost = state.originalThrowBoost * (Config.ThrowSpeed / 100f);
+                if (boost != state.appliedThrowBoost)
+                {
+                    __instance.kThrowBoost = boost;
+                    state.appliedThrowBoost = boost;
+                }
 
                 state.hasSavedPosition = false;
                 if (!OverridesThrowDistance || !__instance.IsUsingPhysics()) return;
@@ -113,6 +122,16 @@ namespace ExScoringMod
             private static void Postfix(Gun __instance)
             {
                 GunThrowState state = GetGunThrowState(__instance);
+
+                // Default distance: the prefix saved nothing, and the game's own leash stands. Two
+                // calls into the game a frame saved. releaseDistance is cleared so a setting changed
+                // mid-return starts from where the gun is (the <= 0 check below).
+                if (!state.hasSavedPosition)
+                {
+                    state.wasHolding = false;
+                    state.releaseDistance = 0f;
+                    return;
+                }
 
                 bool holding = (int)__instance.mLastFrameTrick == ThrowTrick;
                 bool onPhysics = __instance.IsUsingPhysics();

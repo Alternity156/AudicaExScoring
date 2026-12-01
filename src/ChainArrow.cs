@@ -175,6 +175,99 @@ namespace ExScoringMod
             return c;
         }
 
+        /// <summary>
+        /// Chain line colour (Config.ChainLineColorMode), set once when a chain node spawns
+        /// (TargetUpdateHooks.OnSpawned). It used to be set every frame from an
+        /// UpdateChainLineAnim postfix; patching that method costs a managed allocation per chain
+        /// node per frame (claude/Chain-Lag-Findings.md). The line's original colour is cached
+        /// first, so a reused target goes back to it when the mode is Default.
+        /// </summary>
+        public static void ApplySpawnColor(Target target, Target.TargetHandType hand)
+        {
+            LineRenderer chain = target.chainLine;
+            if (chain == null)
+                return;
+
+            Color original = GetDefaultChainColor(chain);
+            ApplyColor(chain, Config.ChainLineColorMode == 1 ? GetChainHandColor(hand) : original);
+        }
+
+        /// <summary>
+        /// Line-style arrow on a chain node's line, every frame. Called from the
+        /// Target.UpdateChainLineAnim postfix, which TargetUpdateHooks only patches in when
+        /// line-style arrows are on. Hides the arrow when the style or the arrow is off.
+        /// </summary>
+        public static void UpdateLineArrow(Target target)
+        {
+            if (!Config.EnableChainArrow || Config.ChainArrowStyle == 1)
+            {
+                Hide(target);
+                return;
+            }
+
+            LineRenderer chain = target.chainLine;
+            if (chain == null || !chain.enabled || chain.positionCount < 2)
+            {
+                Hide(target);
+                return;
+            }
+
+            Vector3 p0 = chain.GetPosition(0);
+            Vector3 p1 = chain.GetPosition(1);
+
+            Vector3 dir = p1 - p0;
+            float len = dir.magnitude;
+            if (len < 0.0001f)
+            {
+                Hide(target);
+                return;
+            }
+            dir /= len;
+
+            // Grid-based "too short to bother" filter — chart data (pitch/gridOffset),
+            // not live world position, so it's unaffected by view direction or by
+            // whatever distance a mapper placed this particular note at.
+            if (IsChainSegmentTooShort(target))
+            {
+                Hide(target);
+                return;
+            }
+
+            // Concurrent-density thinning — once too many arrow-worthy chains are
+            // active in the same frame, skip every Nth one evenly.
+            if (!ShouldShowArrowForDensity())
+            {
+                Hide(target);
+                return;
+            }
+
+            LineRenderer arrow = GetOrCreate(target);
+            if (arrow == null)
+                return;
+
+            SyncRevealAnimation(target, arrow, chain);
+
+            Vector3 mid = (p0 + p1) * 0.5f;
+            Vector3 perp = Vector3.Cross(dir, target.transform.forward).normalized;
+
+            float arrowSize = Mathf.Clamp(len * Config.ArrowLength, 0.02f, 0.5f);
+            Vector3 back = -dir * arrowSize;
+            Vector3 side = perp * arrowSize * 0.6f;
+
+            arrow.SetPosition(0, mid + back + side);
+            arrow.SetPosition(1, mid + dir * arrowSize);
+            arrow.SetPosition(2, mid + back - side);
+            arrow.widthMultiplier = Config.ArrowWidth;
+
+            Target.TargetHandType hand = GetCachedHandType(target);
+            Color arrowColor = Config.ArrowColorMode == 1
+                ? GetChainHandColor(hand)
+                : Color.white;
+            ApplyColor(arrow, arrowColor);
+
+            arrow.enabled = true;
+        }
+
         private static readonly Dictionary<int, Target.TargetHandType> HandTypeCache = new Dictionary<int, Target.TargetHandType>();
 
         public static void CacheHandType(Target target, Target.TargetHandType handType)
