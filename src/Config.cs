@@ -19,6 +19,7 @@ namespace ExScoringMod
         public static bool SafeSongListReload;
 
         public static bool DisableMineSounds;
+        public static bool NoFailFailSound;
 
         public static float TimingWindow;
 
@@ -187,6 +188,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(SafeSongListReload), true, "Disables menu buttons while the song list is reloading");
 
             MelonPrefs.RegisterBool(Category, nameof(DisableMineSounds), false, "Disables mine sounds");
+            MelonPrefs.RegisterBool(Category, nameof(NoFailFailSound), true, "Plays the mine sound when health reaches zero but the run keeps going (No Fail, marathon No Fail, online matches)");
 
             MelonPrefs.RegisterFloat(Category, nameof(TimingWindow), 1f, "Sets the timing window [0,1,0.05,1] {P}");
 
@@ -333,6 +335,7 @@ namespace ExScoringMod
             LinearCalculation = MelonPrefs.GetBool(Category, nameof(LinearCalculation));
             SafeSongListReload = MelonPrefs.GetBool(Category, nameof(SafeSongListReload));
             DisableMineSounds = MelonPrefs.GetBool(Category, nameof(DisableMineSounds));
+            NoFailFailSound = MelonPrefs.GetBool(Category, nameof(NoFailFailSound));
             TimingWindow = MelonPrefs.GetFloat(Category, nameof(TimingWindow));
             PreciseShotTiming = MelonPrefs.GetBool(Category, nameof(PreciseShotTiming));
             DisableTemporalAimAssist = MelonPrefs.GetBool(Category, nameof(DisableTemporalAimAssist));
@@ -1157,6 +1160,13 @@ namespace ExScoringMod
         {
             MelonPrefs.SetBool(Category, nameof(DisableMineSounds), value);
             DisableMineSounds = value;
+            MelonPrefs.SaveConfig();
+        }
+
+        public static void UpdateNoFailFailSound(bool value)
+        {
+            MelonPrefs.SetBool(Category, nameof(NoFailFailSound), value);
+            NoFailFailSound = value;
             MelonPrefs.SaveConfig();
         }
 

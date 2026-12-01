@@ -212,6 +212,7 @@ namespace ExScoringMod
                 OptionsMenuFunctions.GetMissFilter();
                 OptionsMenuFunctions.GetWeaponSfxMode();
                 OptionsMenuFunctions.GetMineSounds();
+                OptionsMenuFunctions.GetNoFailFailSound();
                 OptionsMenuFunctions.GetForceHitSounds();
                 OptionsMenuFunctions.GetInputOffset();
                 OptionsMenuFunctions.GetVideoOffset();
@@ -279,6 +280,12 @@ namespace ExScoringMod
                     () => OptionsMenuFunctions.forceHitSounds,
                     v => { OptionsMenuFunctions.forceHitSounds = v; OptionsMenuFunctions.SetForceHitSounds(v); });
                 OptionsMenuClone.AddRow(disableMineSoundsToggle, forceHitSoundsToggle);
+
+                var noFailFailSoundToggle = OptionsMenuClone.CreateToggle(0, "Fail Sound",
+                    () => OptionsMenuFunctions.noFailFailSound,
+                    v => { OptionsMenuFunctions.noFailFailSound = v; OptionsMenuFunctions.SetNoFailFailSound(v); },
+                    "Plays the mine sound once when your health reaches zero but the song keeps going (No Fail, marathon No Fail, online matches), so you know you failed.");
+                OptionsMenuClone.AddRow(noFailFailSoundToggle);
 
                 var audioVideoCalibrationHeader = OptionsMenuClone.CreateHeader(0, "Audio/Video Calibration");
                 OptionsMenuClone.AddRow(audioVideoCalibrationHeader);

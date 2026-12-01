@@ -34,6 +34,7 @@ namespace ExScoringMod
         public static float targetingHapticsStrength;
         public static float aimAssist;
         public static bool disableMineSounds;
+        public static bool noFailFailSound;
         public static float timingWindow;
         public static bool disableTemporalAimAssist;
         public static bool forceHitSounds;
@@ -978,6 +979,17 @@ namespace ExScoringMod
             Config.UpdateMineSoundDisabler(value);
         }
 
+        public static void GetNoFailFailSound()
+        {
+            noFailFailSound = Config.NoFailFailSound;
+        }
+
+        public static void SetNoFailFailSound(bool value)
+        {
+            noFailFailSound = value;
+            Config.UpdateNoFailFailSound(value);
+        }
+
         public static void GetGunPitch()
         {
             gunPitch = PlayerPreferences.I.GunAnglePitch.mVal;
@@ -1260,18 +1272,76 @@ namespace ExScoringMod
             }
         }
 
+        // The mine sound: the one Disable Mine Sounds silences, also used as the No Fail fail sound.
+        private const string MineSoundEvent = "event:/gameplay/dodge_success";
+
+        // True only while the No Fail fail sound is being played, so Disable Mine Sounds doesn't block it.
+        private static bool playingFailSound;
+
         [HarmonyPatch(typeof(KataUtil), "PlayFMODEvent", new Type[] { typeof(string), typeof(UAudioEmitterCom) })]
         private static class InterceptSounds
         {
             private static bool Prefix(KataUtil __instance, string eventName, UAudioEmitterCom emitter)
             {
-                if (eventName == "event:/gameplay/dodge_success" && Config.DisableMineSounds)
+                if (eventName == MineSoundEvent && Config.DisableMineSounds && !playingFailSound)
                 {
                     return false;
                 }
                 else return true;
             }
 
+        }
+
+        // ── No Fail fail sound ──────────────────────────────────────────────────
+        // ScoreKeeper.OnFailure (Ghidra) clamps mHealth and, only when it reaches 0, asks
+        // KataConfig.AllowFailure(); a yes runs SongFailed (mFailed = true). So health going from
+        // above 0 to 0 in one call while mFailed stays false means failing was blocked: the player's
+        // No Fail pref, marathon No Fail, or a match run (MpGameplay's AllowFailure prefix).
+        // Plays the mine sound once per run; reset when a song starts playing.
+        private static bool failSoundPlayedThisRun;
+
+        [HarmonyPatch(typeof(ScoreKeeper), "OnFailure", new Type[] { typeof(SongCues.Cue), typeof(bool), typeof(bool) })]
+        private static class NoFailFailSoundPatch
+        {
+            private static void Prefix(ScoreKeeper __instance, out float __state)
+            {
+                __state = __instance != null ? __instance.mHealth : 0f;
+            }
+
+            private static void Postfix(ScoreKeeper __instance, float __state)
+            {
+                if (!Config.NoFailFailSound) return;
+                if (failSoundPlayedThisRun) return;
+                if (__instance == null) return;
+                if (__state <= 0f) return;                // was already at 0 before this miss
+                if (__instance.mHealth > 0f) return;      // still alive
+                if (__instance.mFailed) return;           // the game failed the run normally
+
+                failSoundPlayedThisRun = true;
+                playingFailSound = true;
+                try
+                {
+                    KataUtil.PlayFMODEvent(MineSoundEvent);
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Log("[ExScoring] No Fail fail sound failed: " + e.Message);
+                }
+                finally
+                {
+                    playingFailSound = false;
+                }
+                DebugLog.Log("[NoFailSound] Health reached 0 without failing, played fail sound");
+            }
+        }
+
+        [HarmonyPatch(typeof(AudioDriver), "StartPlaying", new Type[0])]
+        private static class ResetNoFailFailSound
+        {
+            private static void Postfix()
+            {
+                failSoundPlayedThisRun = false;
+            }
         }
 
         [HarmonyPatch(typeof(AudioDriver), "StartPlaying", new Type[0])]
