@@ -984,9 +984,11 @@ namespace ExScoringMod
             foreach (string folder in SongFolderManager.availableFolders)
             {
                 // Campaigns (drill-in like Playlists) sit right above the official Audica folder.
+                // Not in a multiplayer lobby: campaigns are solo only (the main menu's Campaign
+                // button is greyed out there too). Joining/leaving rebuilds this view.
                 if (folder == SongFolderManager.FolderAudica && !campaignsAdded)
                 {
-                    rows.Add(CampaignFolders.BuildRootRow());
+                    if (!MpSession.InLobby) rows.Add(CampaignFolders.BuildRootRow());
                     campaignsAdded = true;
                 }
 
@@ -1048,7 +1050,7 @@ namespace ExScoringMod
                 }
             }
 
-            if (!campaignsAdded) rows.Add(CampaignFolders.BuildRootRow()); // no Audica folder listed
+            if (!campaignsAdded && !MpSession.InLobby) rows.Add(CampaignFolders.BuildRootRow()); // no Audica folder listed
 
             // DIAGNOSTIC: confirm the Playlists row is present at index 0.
             DebugLog.Log($"[FolderRowManager] BuildRootView: {rows.Count} rows; " +

@@ -247,6 +247,43 @@ namespace ExScoringMod
             WriteSave();
         }
 
+        /// <summary>Mods/CustomCampaigns, where every campaign folder lives (ServerCampaigns downloads into it).</summary>
+        internal static string CampaignsDirectory => CampaignsDir;
+
+        /// <summary>
+        /// Reads every campaign folder again (a campaign was downloaded or updated by
+        /// ServerCampaigns). The official campaign is swapped back in first, since campaign
+        /// numbers (and so the tier text tokens) can change. New campaigns get their one-time
+        /// progress import; progress itself is keyed by name and creator, so it survives an update.
+        /// Then arena and gun files are put in place (ArenaLoader reloads when an arena was added).
+        /// </summary>
+        public static void Reload()
+        {
+            Restore();
+            if (!loaded)
+            {
+                EnsureLoaded();
+            }
+            else
+            {
+                tokenTexts.Clear();
+                LoadCampaignFiles();
+                foreach (Campaign c in campaigns) ImportOnce(c);
+                WriteSave();
+            }
+            songMapCount = -1;
+            InstallArenaAndGunFiles();
+            DebugLog.Log(Tag + "campaigns reloaded");
+        }
+
+        /// <summary>The game's own campaign array, even while a custom campaign is swapped in.</summary>
+        public static Il2CppReferenceArray<CampaignStructure.Campaign> OfficialCampaignArray()
+        {
+            if (officialCampaigns != null) return officialCampaigns;
+            CampaignStructure cs = CampaignStructure.I;
+            return cs != null ? cs.campaigns : null;
+        }
+
         public static List<Campaign> All
         {
             get

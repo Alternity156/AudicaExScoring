@@ -323,6 +323,7 @@
     <Compile Include="src\RunDataSaveHandler.cs" />
     <Compile Include="src\ScrollIndicator.cs" />
     <Compile Include="src\SearchKeyboard.cs" />
+    <Compile Include="src\ServerCampaigns.cs" />
     <Compile Include="src\SongCache.cs" />
     <Compile Include="src\SongDownloader.cs" />
     <Compile Include="src\SongDownloaderTracker.cs" />

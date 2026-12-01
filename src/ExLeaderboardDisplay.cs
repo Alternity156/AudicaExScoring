@@ -326,9 +326,34 @@ namespace ExScoringMod
                     return;
                 }
 
-                ApplySongLists(lists);
-                EnsureSongListSlider(display);
-                FetchAndPopulateTotalLeaderboardForList(display, view, requestVersion);
+                if (!Config.ShowServerCampaigns)
+                {
+                    ApplySongLists(lists);
+                    EnsureSongListSlider(display);
+                    FetchAndPopulateTotalLeaderboardForList(display, view, requestVersion);
+                    return;
+                }
+
+                // v2.67: the published campaigns are extra lists after the song lists
+                // (ServerCampaigns.WithCampaigns). Cached like the song lists after the first answer.
+                ServerCampaigns.FetchList(campaigns =>
+                {
+                    if (requestVersion != leaderboardRequestVersion)
+                    {
+                        DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX total fetch #{requestVersion} dropped while loading campaigns (stale — current is #{leaderboardRequestVersion}).");
+                        return;
+                    }
+
+                    if (!Config.ExType)
+                    {
+                        DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX total fetch #{requestVersion} dropped while loading campaigns (scoring type changed).");
+                        return;
+                    }
+
+                    ApplySongLists(ServerCampaigns.WithCampaigns(lists, campaigns));
+                    EnsureSongListSlider(display);
+                    FetchAndPopulateTotalLeaderboardForList(display, view, requestVersion);
+                });
             });
         }
 
@@ -342,7 +367,14 @@ namespace ExScoringMod
 
             DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX total fetch #{requestVersion} starting listId={listId} difficulty={difficulty} rowLimit={rowLimit} view={view}");
 
-            FetchTotalLeaderboard(listId, difficulty, rowLimit, view, response =>
+            // A campaign "list" (v2.67) is ranked by GET /api/leaderboard/campaign instead, which
+            // answers in the same shape as the list Totals.
+            bool isCampaign = ServerCampaigns.IsCampaignListId(listId);
+            Action<string, string, int, string, Action<TotalLeaderboardApiResponse>> fetch;
+            if (isCampaign) fetch = ServerCampaigns.FetchCampaignLeaderboard;
+            else fetch = FetchTotalLeaderboard;
+
+            fetch(listId, difficulty, rowLimit, view, response =>
             {
                 if (requestVersion != leaderboardRequestVersion)
                 {
@@ -373,9 +405,20 @@ namespace ExScoringMod
                 if (view == ViewFriendsParam)
                     SortFriendsEntries(response);
 
-                // The compare buttons on these rows compare over exactly this list+difficulty
-                // (ApiContract.md v2.30, Section 15 filters) — see ExScoreComparison.cs.
-                RememberCompareScope(listId, difficulty);
+                if (isCampaign)
+                {
+                    // Comparisons (Section 15) only know song lists: no compare button on a
+                    // campaign ranking (ApplyCompareButton hides it without a userId).
+                    if (response.entries != null)
+                        foreach (TotalLeaderboardApiEntry entry in response.entries)
+                            if (entry != null) entry.userId = null;
+                }
+                else
+                {
+                    // The compare buttons on these rows compare over exactly this list+difficulty
+                    // (ApiContract.md v2.30, Section 15 filters) — see ExScoreComparison.cs.
+                    RememberCompareScope(listId, difficulty);
+                }
 
                 DebugLog.Log($"[ExScoring] UpdateLeaderboard: EX total fetch #{requestVersion} ({view}) applying {response.entries?.Length ?? 0} row(s), requesterRank={response.requesterRank?.ToString() ?? "null"}.");
                 PopulateTotalLeaderboardRows(display, response);

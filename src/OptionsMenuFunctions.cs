@@ -90,6 +90,7 @@ namespace ExScoringMod
         public static bool enableRunDataSaving;
         public static bool songCacheEnabled;
         public static bool autoDownloadCommunityMaps;
+        public static bool showServerCampaigns;
         public static bool showStatsOnFail;
         public static bool saveFailedRunData;
         public static float exScorePopupSize;
@@ -399,6 +400,17 @@ namespace ExScoringMod
             Config.UpdateAutoDownloadCommunityMaps(value);
             CommunityMapsOptInPrompt.Refresh(); // changing the option answers the Main page question
             if (value) CommunityMapSync.StartBackgroundSync("setting turned on");
+        }
+
+        public static void GetShowServerCampaigns()
+        {
+            showServerCampaigns = Config.ShowServerCampaigns;
+        }
+
+        public static void SetShowServerCampaigns(bool value)
+        {
+            showServerCampaigns = value;
+            Config.UpdateShowServerCampaigns(value);
         }
 
         public static void GetSaveFailedRunData()

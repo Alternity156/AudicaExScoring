@@ -876,6 +876,7 @@ namespace ExScoringMod
                 OptionsMenuFunctions.GetSaveFailedRunData();
                 OptionsMenuFunctions.GetSongCacheEnabled();
                 OptionsMenuFunctions.GetAutoDownloadCommunityMaps();
+                OptionsMenuFunctions.GetShowServerCampaigns();
                 OptionsMenuFunctions.GetLatestMaudicaPageSize();
 
                 var dataHeader = OptionsMenuClone.CreateHeader(0, "Run Data");
@@ -927,6 +928,15 @@ namespace ExScoringMod
                     () => CommunityMapSync.StartBackgroundSync("Check Now", true),
                     "Looks for community maps you don't have yet and downloads them now");
                 OptionsMenuClone.AddRow(autoDownloadMapsToggle, downloadMapsNowButton);
+
+                var serverCampaignsHeader = OptionsMenuClone.CreateHeader(0, "Custom Campaigns");
+                OptionsMenuClone.AddRow(serverCampaignsHeader);
+
+                var showServerCampaignsToggle = OptionsMenuClone.CreateToggle(0, "Show Server Campaigns",
+                    () => OptionsMenuFunctions.showServerCampaigns,
+                    v => { OptionsMenuFunctions.showServerCampaigns = v; OptionsMenuFunctions.SetShowServerCampaigns(v); },
+                    "Lists the custom campaigns hosted on AudicaEX in the campaign list, to download or update them there, and adds the campaign rankings to the main menu Total leaderboard");
+                OptionsMenuClone.AddRow(showServerCampaignsToggle);
 
                 var latestMaudicaHeader = OptionsMenuClone.CreateHeader(0, "Latest Maudica");
                 OptionsMenuClone.AddRow(latestMaudicaHeader);

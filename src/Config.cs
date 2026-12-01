@@ -90,6 +90,7 @@ namespace ExScoringMod
         public static bool AutoDownloadCommunityMaps;
         public static bool CommunityMapsOptInAsked;
         public static int LatestMaudicaPageSize;
+        public static bool ShowServerCampaigns; // campaign list Download/Update rows + campaign rankings on the main menu (ServerCampaigns)
 
         public static string scoringHeader = "[Header]Scoring";
         public static float ExScorePopupSize;
@@ -257,6 +258,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(AutoDownloadCommunityMaps), false, "Downloads the community maps uploaded to AudicaEX for your installed songs while the song list loads");
             MelonPrefs.RegisterBool(Category, nameof(CommunityMapsOptInAsked), false, "Set once the community maps auto download question on the Main page has been answered (or the option was changed). Until then auto download stays off");
             MelonPrefs.RegisterInt(Category, nameof(LatestMaudicaPageSize), 30, "How many songs the Latest Maudica folder loads per page [14,100,1,30] {G}");
+            MelonPrefs.RegisterBool(Category, nameof(ShowServerCampaigns), true, "Shows the custom campaigns hosted on AudicaEX in the campaign list (download and update them there) and the campaign rankings on the main menu Total leaderboard");
 
             MelonPrefs.RegisterString(Category, nameof(scoringHeader), "", "[Header]Scoring");
             MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSize), 100f, "Sets the EX score popup size [10,100,5,100] {P}");
@@ -392,6 +394,7 @@ namespace ExScoringMod
             // even if an older build saved it as on.
             AutoDownloadCommunityMaps = CommunityMapsOptInAsked && MelonPrefs.GetBool(Category, nameof(AutoDownloadCommunityMaps));
             LatestMaudicaPageSize = ClampLatestMaudicaPageSize(MelonPrefs.GetInt(Category, nameof(LatestMaudicaPageSize)));
+            ShowServerCampaigns = MelonPrefs.GetBool(Category, nameof(ShowServerCampaigns));
             ExScorePopupSize = MelonPrefs.GetFloat(Category, nameof(ExScorePopupSize));
             ExScorePopupOpacity = MelonPrefs.GetFloat(Category, nameof(ExScorePopupOpacity));
             ExScorePopupAbbreviated = MelonPrefs.GetBool(Category, nameof(ExScorePopupAbbreviated));
@@ -909,6 +912,13 @@ namespace ExScoringMod
             MelonPrefs.SetBool(Category, nameof(ScoreUploadUserConfigured), true);
             ScoreUploadUserConfigured = true;
 
+            MelonPrefs.SaveConfig();
+        }
+
+        public static void UpdateShowServerCampaigns(bool value)
+        {
+            MelonPrefs.SetBool(Category, nameof(ShowServerCampaigns), value);
+            ShowServerCampaigns = value;
             MelonPrefs.SaveConfig();
         }
 

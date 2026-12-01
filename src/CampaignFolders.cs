@@ -98,6 +98,15 @@ namespace ExScoringMod
 
         public static bool SessionActive => sessionActive;
 
+        /// <summary>A campaign song is armed (from Play until the menu is back): campaigns mustn't be reloaded.</summary>
+        public static bool LaunchArmed => launchArmed;
+
+        // True while the last view built was the campaign list (not a campaign's difficulties or tiers).
+        private static bool listViewShown;
+
+        /// <summary>The campaign list is the view on screen (ServerCampaigns reloads campaigns only there).</summary>
+        public static bool ListViewShown => listViewShown;
+
         /// <summary>Difficulty the right panel is locked to (campaign view only), or null.</summary>
         public static KataConfig.Difficulty? LockedDifficulty
         {
@@ -121,17 +130,38 @@ namespace ExScoringMod
                 $"{count} campaign{(count != 1 ? "s" : "")}");
         }
 
-        /// <summary>CampaignList: Back, then one row per campaign.</summary>
+        /// <summary>
+        /// CampaignList: Back, then one row per campaign. An installed campaign with a newer version
+        /// on the server gets an Update row under it; published campaigns that aren't installed
+        /// follow the local ones as Download rows (ServerCampaigns, ApiContract v2.67).
+        /// </summary>
         public static List<ViewRow> BuildListView()
         {
+            listViewShown = true;
             var rows = new List<ViewRow>();
             rows.Add(ViewRow.ActionRow("Back", PlaylistNav.BackColor, FolderRowManager.NavBack));
 
             foreach (CampaignSource src in Sources())
             {
                 CampaignSource captured = src;
-                string sub = src.official ? "Official campaign" : CustomCampaigns.ListSubLabel(src.custom);
+                string sub = src.official ? "Official campaign"
+                                          : CustomCampaigns.ListSubLabel(src.custom) + ServerCampaigns.UpdateSubSuffix(src.custom);
                 rows.Add(ViewRow.ActionRow(src.name, EntryColor, () => OnCampaignShot(captured), sub));
+
+                if (!src.official)
+                {
+                    ViewRow? update = ServerCampaigns.BuildUpdateRow(src.custom);
+                    if (update.HasValue) rows.Add(update.Value);
+                }
+            }
+
+            try
+            {
+                rows.AddRange(ServerCampaigns.BuildDownloadRows());
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "server campaign rows failed: " + e.Message);
             }
             return rows;
         }
@@ -139,6 +169,7 @@ namespace ExScoringMod
         /// <summary>CampaignDifficulty: the campaign's name, Back, then one row per difficulty.</summary>
         public static List<ViewRow> BuildDifficultyView()
         {
+            listViewShown = false;
             var rows = new List<ViewRow>();
             rows.Add(ViewRow.LabelRow(currentSource.name, TitleColor, "Choose a difficulty"));
             rows.Add(ViewRow.ActionRow("Back", PlaylistNav.BackColor, FolderRowManager.NavBack));
@@ -170,6 +201,7 @@ namespace ExScoringMod
         /// </summary>
         public static List<ViewRow> BuildContentsView()
         {
+            listViewShown = false;
             var rows = new List<ViewRow>();
             CampaignStructure cs = CampaignStructure.I;
             CampaignStructure.Campaign camp = cs != null ? SafeGetCampaign(cs.mCurrentCampaignDifficulty) : null;
@@ -460,9 +492,45 @@ namespace ExScoringMod
         // ══════════════════════════════════════════════════════════════════════
 
         /// <summary>Entering the campaign levels (list).</summary>
+        // ── Multiplayer lobby: no campaigns ──────────────────────────────────────
+
+        private static bool lobbyHooked;
+
+        /// <summary>Listens for lobby joins (once, the first time a campaign is browsed).</summary>
+        private static void HookLobby()
+        {
+            if (lobbyHooked) return;
+            lobbyHooked = true;
+            MpSession.OnLobbyState += _ => LeaveForLobby();
+        }
+
+        /// <summary>
+        /// The Campaigns folder is hidden in a multiplayer lobby (FolderRowManager.BuildRootView).
+        /// Joining one while inside a campaign (the list, a difficulty or its tiers; the position
+        /// is kept when the song list is left) backs out to the top of the song list, which also
+        /// puts the player's arena and difficulty and the official campaign back. Not while a
+        /// campaign song is armed.
+        /// </summary>
+        private static void LeaveForLobby()
+        {
+            try
+            {
+                if (!MpSession.InLobby || !FolderRowManager.InCampaignNav || launchArmed) return;
+                DebugLog.Log(Tag + "joined a multiplayer lobby, leaving the campaign folders");
+                FolderRowManager.ResetNav();
+                FolderRowManager.RefreshList();
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "leaving the campaign folders for a lobby failed: " + e.Message);
+            }
+        }
+
         public static void OnEnterCampaignNav()
         {
             sessionActive = true;
+            HookLobby();
+            ServerCampaigns.OnEnterCampaignList(); // fetches the server's campaigns, redraws when they arrive
         }
 
         /// <summary>Entering the campaign view: lock the difficulty to the campaign's.</summary>
@@ -496,6 +564,7 @@ namespace ExScoringMod
             CustomCampaigns.Restore();
             currentSource = OfficialCampaign;
             sessionActive = false;
+            listViewShown = false;
             pendingContentsScroll = null;
         }
 
@@ -1038,7 +1107,7 @@ namespace ExScoringMod
             catch { return false; }
         }
 
-        private static string TierName(CampaignStructure.CampaignTier tier)
+        internal static string TierName(CampaignStructure.CampaignTier tier)
         {
             try
             {
