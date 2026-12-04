@@ -172,19 +172,24 @@ namespace ExScoringMod
                     PerSongSettings.Restore();
 
                 if (menuState == MenuState.State.SongPage && state != MenuState.State.SongPage)
-                {
                     GlobalOptions.ForceTeardown();
-                    PerSongOptionsPage.ForceTeardown();
-                }
 
-                // Edit Custom Folders: every song select bounces SongPage -> LaunchPage (blocked by
-                // the Prefix above, but this Postfix still runs and menuState follows it), and an
-                // auto-select doesn't bounce back. Neither is really leaving the song page, so only
-                // a move to any other state tears the editor down. Pending folder changes are kept.
+                // Every song select bounces SongPage -> LaunchPage (blocked by the Prefix above, but
+                // this Postfix still runs and menuState follows it), and an auto-select doesn't
+                // bounce back. Neither is really leaving the song page, so only a move to any other
+                // state tears these down.
+                //  - Edit Custom Folders: pending folder changes are kept.
+                //  - Song Settings: the select hook closes it itself (PerSongOptionsPage.OnSongSelected),
+                //    restoring the launch panel with its appear animation. Tearing it down on the
+                //    bounce left the launch page inactive, and the song page setup then re-showed it
+                //    with animations suppressed, stuck in its hidden pose until the next MainPage trip.
                 bool onSongPage = menuState == MenuState.State.SongPage || menuState == MenuState.State.LaunchPage;
                 bool stillOnSongPage = state == MenuState.State.SongPage || state == MenuState.State.LaunchPage;
                 if (onSongPage && !stillOnSongPage)
+                {
                     FolderEditMode.ForceTeardown();
+                    PerSongOptionsPage.ForceTeardown();
+                }
 
                 // Calibration (and any other non-song flow) jumps straight from Settings into
                 // gameplay, skipping SongPage/LaunchPage entirely — flag it so we don't treat this
