@@ -115,7 +115,7 @@ namespace ExScoringMod
             ResetNav();                          // generated folders only exist at root
             SongFolderManager.openFolder = null; // collapse on mode switch
 
-            DebugLog.Log($"[FolderRowManager] Sort -> {currentSort}");
+            SongListDiag.Event($"[FolderRowManager] Sort -> {currentSort} (vlistActive={VirtualSongList.IsActive})");
 
             if (VirtualSongList.IsActive)
                 Apply();
@@ -129,9 +129,27 @@ namespace ExScoringMod
         /// </summary>
         public static void Rebuild(SongSelect songSelect)
         {
-            if (songSelect == null) return;
-            if (SongFolderManager.availableFolders == null || SongFolderManager.availableFolders.Count == 0)
+            if (songSelect == null)
+            {
+                SongListDiag.Event("[FolderRowManager] Rebuild skipped: songSelect is null");
                 return;
+            }
+            if (SongFolderManager.availableFolders == null || SongFolderManager.availableFolders.Count == 0)
+            {
+                // The ShowSongList prefix has already torn the virtual list down by now, so this
+                // leaves the page on the game's own (unfiltered) list, or nothing if that failed too.
+                int songs = -1;
+                try { songs = SongList.I != null && SongList.I.songs != null ? SongList.I.songs.Count : -1; } catch { }
+                string msg = $"FolderRowManager.Rebuild skipped: availableFolders is {(SongFolderManager.availableFolders == null ? "null" : "empty")} " +
+                             $"(SongList songs={songs}, folder rebuilds so far={SongFolderManager.RebuildCount})";
+                // Before the first folder rebuild (song list still loading at startup) this is expected.
+                if (SongFolderManager.RebuildCount > 0 || songs > 0) SongListDiag.Warn(msg, true);
+                else SongListDiag.Event(msg);
+                return;
+            }
+
+            SongListDiag.Event($"[FolderRowManager] Rebuild: level={level}, sort={currentSort}, open={SongFolderManager.openFolder ?? "none"}, " +
+                               $"folders={SongFolderManager.availableFolders.Count}");
 
             ClearStarCache(); // scores may have changed since last entry; recompute lazily on demand
             WireHandler();
@@ -689,7 +707,10 @@ namespace ExScoringMod
         public static void InjectAllSongs(Il2CppSystem.Collections.Generic.List<string> result)
         {
             if (SongFolderManager.availableFolders == null || SongFolderManager.availableFolders.Count == 0)
+            {
+                SongListDiag.Event($"[FolderRowManager] GetSongIDs: no folders yet, leaving the game's {result?.Count ?? -1} id(s)");
                 return; // no folder system yet — leave the game's default behavior
+            }
 
             result.Clear();
         }
@@ -699,8 +720,27 @@ namespace ExScoringMod
         /// <summary>Push the current view to VirtualSongList and refresh the Random Song button.</summary>
         private static void Apply()
         {
-            VirtualSongList.SetView(BuildView(), null, level == NavLevel.Root);
+            List<ViewRow> rows;
+            try { rows = BuildView(); }
+            catch (Exception e)
+            {
+                // Without this the view is left as it was, or empty right after a Teardown.
+                SongListDiag.Error("FolderRowManager.BuildView", e);
+                throw;
+            }
+            SongListDiag.Event($"[FolderRowManager] Apply: level={level}, sort={currentSort}, open={SongFolderManager.openFolder ?? "none"}, " +
+                               $"playlist={currentPlaylist ?? "none"}, rows={rows?.Count ?? -1}");
+            VirtualSongList.SetView(rows, null, level == NavLevel.Root);
             RandomSong.UpdateButtonState();
+        }
+
+        /// <summary>State snapshot for SongListDiag reports.</summary>
+        internal static string DiagState()
+        {
+            int folders = SongFolderManager.availableFolders?.Count ?? -1;
+            return $"  level={level}, sort={currentSort}, sListSort={SongSelect.sListSort}, openFolder={SongFolderManager.openFolder ?? "none"}, " +
+                   $"playlist={currentPlaylist ?? "none"}, scrollStack={scrollStack.Count}, handlerWired={handlerWired}, " +
+                   $"handlerSet={VirtualSongList.FolderToggleHandler != null}, availableFolders={folders}";
         }
 
         /// <summary>

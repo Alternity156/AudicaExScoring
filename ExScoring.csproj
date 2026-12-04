@@ -331,6 +331,7 @@
     <Compile Include="src\SongDownloaderTracker.cs" />
     <Compile Include="src\SongFolderManager.cs" />
     <Compile Include="src\SongListAssembler.cs" />
+    <Compile Include="src\SongListDiag.cs" />
     <Compile Include="src\SongListHighScoreUI.cs" />
     <Compile Include="src\SongListNotification.cs" />
     <Compile Include="src\SongListUI.cs" />

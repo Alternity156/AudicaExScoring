@@ -619,6 +619,10 @@ namespace ExScoringMod
             if (Input.GetKeyDown(KeyCode.F6))
                 SongRequestIntegration.LogSnapshot();
 
+            // Song list diagnostics report (state + recent song list events), always logged.
+            if (Input.GetKeyDown(KeyCode.F8))
+                SongListDiag.Dump();
+
             // A request left the list (played / removed / cleared, possibly from chat) — refresh the song
             // list so Song Requests and Song Request History update in place. No-op off the song list.
             if (SongRequestHistoryStore.ConsumeDirty())
@@ -659,6 +663,7 @@ namespace ExScoringMod
             MpSeatPicker.LateTick(); // this frame's shots, after every Gun.Update drew its beam
             SpectatorDiorama.LateTick(); // after MpPresence: the diorama's line widths and cameras
             VirtualSongList.Sync();
+            SongListDiag.Tick(); // song list watchdog (song page only, once a second)
             ScrollIndicator.Tick();
             EnforceLaunchPanelBlank();
             SyncDisplayingDifficulty();
@@ -673,6 +678,7 @@ namespace ExScoringMod
         public static void ReloadSongList(bool fullReload = true)
         {
             DebugLog.Log("Reloading songlist");
+            SongListDiag.Event($"ReloadSongList(fullReload={fullReload})");
             SongDownloader.needRefresh = false;
 
             if (fullReload)

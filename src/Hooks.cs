@@ -126,6 +126,9 @@ namespace ExScoringMod
                 )
             {
                 DebugLog.Log($"SetState: {menuState} -> {state}");
+                if (menuState != state && (state == MenuState.State.SongPage || menuState == MenuState.State.SongPage ||
+                                           state == MenuState.State.LaunchPage || menuState == MenuState.State.LaunchPage))
+                    SongListDiag.Event($"MenuState {menuState} -> {state} (vlistActive={VirtualSongList.IsActive})");
 
                 // Backing out of the song list to the main menu drops a community map selection,
                 // so other modes (campaign, ...) never play the parent song with the map's chart.
@@ -2907,6 +2910,7 @@ namespace ExScoringMod
         {
             private static void Postfix(SongSelect.Sort newSort)
             {
+                SongListDiag.Event($"SongSelect.ChangeSort({newSort})");
                 FolderRowManager.SetSort(newSort);
             }
         }
@@ -2920,6 +2924,8 @@ namespace ExScoringMod
             private static void Postfix(SongSelect __instance)
             {
                 if (CampaignFolders.IsCampaignSongSelect(__instance)) return; // the native campaign page's list
+                SongListDiag.Event($"SongSelect.OnEnable: {SongListDiag.Obj(__instance)}, filter={__instance.GetListFilter()}, " +
+                                   $"folders={SongFolderManager.availableFolders?.Count ?? -1}, vlistActive={VirtualSongList.IsActive}");
                 SongListNotification.Setup();
                 PlaylistManager.PopulatePlaylistsSongNames();
                 MelonCoroutines.Start(UpdateLastSongCount());
@@ -2930,7 +2936,10 @@ namespace ExScoringMod
                 {
                     var slc = GameObject.FindObjectOfType<SongListControls>();
                     if (slc != null)
+                    {
+                        SongListDiag.Event("SongSelect.OnEnable: switching filter All -> Main");
                         slc.FilterMain();
+                    }
                 }
 
                 // Custom sort buttons (Artist / Mapper / Date Added / EX Rank) and the Starting Sort.
@@ -3149,6 +3158,7 @@ namespace ExScoringMod
             private static void Postfix(SongSelect __instance)
             {
                 if (CampaignFolders.IsCampaignSongSelect(__instance)) return; // the native campaign page's list
+                SongListDiag.Event("ShowSongList postfix -> FolderRowManager.Rebuild");
                 FolderRowManager.Rebuild(__instance);
             }
         }

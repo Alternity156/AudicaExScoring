@@ -96,12 +96,85 @@ namespace ExScoringMod
             "thegreatest", "themiddle", "themotherweshare", "urprey", "youngblood"
         };
 
+        /// <summary>Successful folder rebuilds this session (SongListDiag).</summary>
+        public static int RebuildCount { get; private set; }
+
         /// <summary>
         /// Rebuilds songFolderMap and availableFolders from the current SongList
         /// and the subfolder structure of the songs directory.
         /// Call after the song list has finished loading/reloading.
+        ///
+        /// The rebuild clears these collections first and fills them back in. If anything in
+        /// between throws, the last good contents are put back: an empty availableFolders makes
+        /// FolderRowManager.Rebuild skip the song list entirely (it stayed blank until a restart).
         /// </summary>
         public static void Rebuild(string mainSongDirectory)
+        {
+            string caller = "?";
+            try
+            {
+                var frame = new System.Diagnostics.StackTrace(1, false).GetFrame(0);
+                var m = frame?.GetMethod();
+                if (m != null) caller = (m.DeclaringType != null ? m.DeclaringType.Name + "." : "") + m.Name;
+            }
+            catch { }
+
+            int songs = -1;
+            try { songs = SongList.I != null && SongList.I.songs != null ? SongList.I.songs.Count : -1; } catch { }
+            SongListDiag.Event($"[SongFolderManager] Rebuild start (caller={caller}, SongList songs={songs}, folders before={availableFolders.Count})");
+
+            // Last good state, restored in place (other code holds references to these collections).
+            var oldFolderMap = new Dictionary<string, string>(songFolderMap);
+            var oldExtras = new Dictionary<string, List<string>>(extraSongFolders);
+            var oldAvailable = new List<string>(availableFolders);
+            var oldDiskMap = diskFolderMap;
+
+            try
+            {
+                RebuildCore(mainSongDirectory);
+                RebuildCount++;
+                SongListDiag.Event($"[SongFolderManager] Rebuild done: {songFolderMap.Count} songs, {availableFolders.Count} folders, " +
+                                   $"{extraSongFolders.Count} multi-folder songs, open={openFolder ?? "none"}");
+            }
+            catch (System.Exception e)
+            {
+                SongListDiag.Error("SongFolderManager.Rebuild (caller " + caller + ")", e);
+
+                songFolderMap.Clear();
+                foreach (var kv in oldFolderMap) songFolderMap[kv.Key] = kv.Value;
+                extraSongFolders.Clear();
+                foreach (var kv in oldExtras) extraSongFolders[kv.Key] = kv.Value;
+                availableFolders.Clear();
+                availableFolders.AddRange(oldAvailable);
+                diskFolderMap = oldDiskMap;
+
+                SongListDiag.Warn($"SongFolderManager.Rebuild failed; restored the previous folders ({availableFolders.Count} folders, " +
+                                  $"{songFolderMap.Count} songs). Songs added since then won't show until the next successful rebuild.", false);
+            }
+        }
+
+        /// <summary>Folder state snapshot for SongListDiag reports.</summary>
+        public static string DiagState()
+        {
+            int songs = -1, hidden = 0;
+            try
+            {
+                if (SongList.I != null && SongList.I.songs != null)
+                {
+                    songs = SongList.I.songs.Count;
+                    for (int i = 0; i < songs; i++) if (SongList.I.songs[i] != null && SongList.I.songs[i].hidden) hidden++;
+                }
+            }
+            catch { }
+            string first = availableFolders.Count > 0
+                ? string.Join(", ", availableFolders.GetRange(0, System.Math.Min(8, availableFolders.Count)))
+                : "(none)";
+            return $"  SongList songs={songs} (hidden={hidden}), songFolderMap={songFolderMap.Count}, availableFolders={availableFolders.Count}, " +
+                   $"rebuilds={RebuildCount}, openFolder={openFolder ?? "none"}, searchFolder={searchFolderName ?? "none"}\n" +
+                   $"  folders: {first}{(availableFolders.Count > 8 ? ", ..." : "")}";
+        }
+
+        private static void RebuildCore(string mainSongDirectory)
         {
             songFolderMap.Clear();
             extraSongFolders.Clear();

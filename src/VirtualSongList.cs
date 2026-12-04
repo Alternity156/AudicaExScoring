@@ -492,13 +492,20 @@ namespace ExScoringMod
         /// </summary>
         public static void SetView(List<ViewRow> rows, float? targetScroll, bool allowWrap)
         {
-            if (!EnsureRefs()) return;
+            if (!EnsureRefs())
+            {
+                SongListDiag.Event($"[VList] SetView skipped ({rows?.Count ?? -1} rows): refs missing, active={active}");
+                return;
+            }
             var swSetView = Stopwatch.StartNew();
 
             // The game's ShowSongList (skipped in folder mode) used to activate the list panel;
             // make sure it's visible.
             if (!scrollParent.gameObject.activeSelf)
+            {
+                SongListDiag.Event("[VList] SetView: scrollParent was inactive, re-activating it");
                 scrollParent.gameObject.SetActive(true);
+            }
 
             // Preserve scroll position, in canonical terms, with priority matching the original
             // (pre-wrap) behavior — an explicit target always wins:
@@ -574,6 +581,10 @@ namespace ExScoringMod
             DebugLog.Log($"[VList] SetView: {view.Count} rows (physical={PhysicalRowCount}, wrapBuffer={wrapBuffer}), " +
                             $"scroll={clampedPhysical:0.0}/{maxScroll:0.0}, displayCount={scroller.displayCount:0.0}");
 
+            SongListDiag.Event($"[VList] SetView: {view.Count} rows ({viewSongIDs.Count} songs), wasActive={wasActive}, " +
+                               $"physical={PhysicalRowCount}, wrapBuffer={wrapBuffer}, scroll={clampedPhysical:0.0}/{maxScroll:0.0}, " +
+                               $"target={targetScroll?.ToString("0.0") ?? "null"}, allowWrap={allowWrap}, gen={generation}");
+
             Sync();
 
             swSetView.Stop();
@@ -609,6 +620,14 @@ namespace ExScoringMod
         /// rows' throttled binds (which could otherwise delay it past their own wait-frame limit).
         /// </summary>
         public static void Sync(int? priorityPhysicalIndex)
+        {
+            // Runs every LateUpdate: an exception here would repeat every frame and leave rows
+            // unbound (the list looks empty), so catch it and report it (throttled) instead.
+            try { SyncCore(priorityPhysicalIndex); }
+            catch (Exception e) { SongListDiag.Error("VirtualSongList.Sync", e); }
+        }
+
+        private static void SyncCore(int? priorityPhysicalIndex)
         {
             if (!active || scroller == null) return;
 
@@ -1040,6 +1059,8 @@ namespace ExScoringMod
                 catch { hasSavedScroll = false; }
             }
 
+            SongListDiag.Event($"[VList] Teardown: had {view.Count} rows, bindings={rowBindings.Count}, placeholders={placeholders.Count}");
+
             active = false;
             generation++; // invalidate any in-flight select coroutines from this session
 
@@ -1058,7 +1079,7 @@ namespace ExScoringMod
                         if (songPool[i] != null && songPool[i].ssi != null)
                             songSelect.mSongButtons.Remove(songPool[i].ssi);
                 }
-                catch (Exception e) { DebugLog.Log("[VList] Teardown mSongButtons purge failed: " + e.Message); }
+                catch (Exception e) { SongListDiag.Error("VirtualSongList.Teardown mSongButtons purge", e); }
             }
 
             // Reset the live scroll position for the game's imminent empty rebuild (scroll was
@@ -1093,7 +1114,7 @@ namespace ExScoringMod
                 int slot = AcquireSongSlot();
                 if (slot < 0)
                 {
-                    if (!poolWarming) DebugLog.Log($"[VList] Song pool exhausted at row {physicalIndex}.");
+                    if (!poolWarming) SongListDiag.Event($"[VList] Song pool exhausted (pool={songPool.Count}, rows waiting to bind).");
                     return; // ALWAYS bail when there's no slot — never fall through to songPool[slot]
                 }
                 var pi = songPool[slot];
@@ -1190,7 +1211,7 @@ namespace ExScoringMod
                 int slot = AcquireHeaderSlot();
                 if (slot < 0)
                 {
-                    if (!poolWarming) DebugLog.Log($"[VList] Header pool exhausted at row {physicalIndex}.");
+                    if (!poolWarming) SongListDiag.Event($"[VList] Header pool exhausted (pool={headerPool.Count}, rows waiting to bind).");
                     return; // ALWAYS bail when there's no slot — never fall through to headerPool[slot]
                 }
                 var hi = headerPool[slot];
@@ -1199,7 +1220,7 @@ namespace ExScoringMod
                 {
                     headerPool[slot] = CreateHeaderPoolItem(songSelect.songSelectItemPrefab.gameObject, slot);
                     hi = headerPool[slot];
-                    DebugLog.Log($"[VList] Revived destroyed header pool slot {slot}.");
+                    SongListDiag.Event($"[VList] Revived destroyed header pool slot {slot}.");
                 }
 
                 hi.go.transform.SetParent(ph.transform, false);
@@ -1585,7 +1606,7 @@ namespace ExScoringMod
                 bool prev = scroller.destroyChildren;
                 scroller.destroyChildren = false;
                 try { scroller.ClearRows(); }
-                catch (Exception e) { DebugLog.Log("[VList] ClearRows failed: " + e); }
+                catch (Exception e) { SongListDiag.Error("VirtualSongList.ClearRows", e); }
                 scroller.destroyChildren = prev;
             }
 
@@ -1739,7 +1760,7 @@ namespace ExScoringMod
         {
             var prefabGO = songSelect.songSelectItemPrefab.gameObject;
             songPool[slot] = CreateSongPoolItem(prefabGO, slot);
-            DebugLog.Log($"[VList] Revived destroyed song pool slot {slot}.");
+            SongListDiag.Event($"[VList] Revived destroyed song pool slot {slot}.");
         }
 
         private static HeaderPoolItem CreateHeaderPoolItem(GameObject prefabGO, int index)
@@ -2091,13 +2112,13 @@ namespace ExScoringMod
         private static bool EnsureRefs()
         {
             if (songSelect == null) songSelect = UnityEngine.Object.FindObjectOfType<SongSelect>();
-            if (songSelect == null) { DebugLog.Log("[VList] No SongSelect — be on the song page."); return false; }
+            if (songSelect == null) { SongListDiag.Event("[VList] EnsureRefs failed: no SongSelect (not on the song page?)"); return false; }
             InvalidatePoolIfSongSelectChanged();
             scroller = songSelect.scroller;
-            if (scroller == null) { DebugLog.Log("[VList] No scroller."); return false; }
+            if (scroller == null) { SongListDiag.Event("[VList] EnsureRefs failed: no scroller on SongSelect " + SongListDiag.Obj(songSelect)); return false; }
             scrollParent = scroller.scrollParent;
-            if (scrollParent == null) { DebugLog.Log("[VList] No scrollParent."); return false; }
-            if (songSelect.songSelectItemPrefab == null) { DebugLog.Log("[VList] No songSelectItemPrefab."); return false; }
+            if (scrollParent == null) { SongListDiag.Event("[VList] EnsureRefs failed: no scrollParent"); return false; }
+            if (songSelect.songSelectItemPrefab == null) { SongListDiag.Event("[VList] EnsureRefs failed: no songSelectItemPrefab"); return false; }
             EnsureHiddenHolder();
             return true;
         }
@@ -2141,7 +2162,7 @@ namespace ExScoringMod
                 if (pi.boundSong != null) cleared++;
                 pi.boundSong = null;
             }
-            DebugLog.Log($"[VList] New SongSelect instance; cleared bind cache on {cleared} song pool item(s).");
+            SongListDiag.Event($"[VList] New SongSelect instance; cleared bind cache on {cleared} song pool item(s).");
         }
 
         private static void EnsureHiddenHolder()
@@ -2179,6 +2200,132 @@ namespace ExScoringMod
             int n = view.Count;
             int k = Mathf.RoundToInt((nearScroll - baseIndex) / n);
             return baseIndex + k * n;
+        }
+
+        // ── Diagnostics (SongListDiag) ──────────────────────────────────────────
+
+        /// <summary>
+        /// Null if the list looks fine, otherwise why it looks empty or hidden. Only meaningful on
+        /// the song page (SongListDiag.Tick checks that first).
+        /// </summary>
+        public static string EmptyReason()
+        {
+            if (!active) return "virtual list not active (no SetView since the last Teardown)";
+            if (view.Count == 0) return "view has 0 rows";
+            if (songSelect == null) return "SongSelect missing or destroyed";
+            if (scroller == null) return "scroller missing or destroyed";
+            if (scrollParent == null) return "scrollParent missing or destroyed";
+            if (!scrollParent.gameObject.activeInHierarchy) return "scrollParent not active in hierarchy";
+            if (placeholders.Count == 0) return "no placeholders";
+
+            int activePh = 0, boundVisible = 0;
+            for (int i = 0; i < placeholders.Count; i++)
+            {
+                var ph = placeholders[i];
+                if (ph == null || !ph.activeSelf) continue;
+                activePh++;
+                if (rowBindings.TryGetValue(i, out Binding b) && BoundGo(b) is GameObject go && go != null && go.activeInHierarchy)
+                    boundVisible++;
+            }
+            if (activePh == 0) return $"0 of {placeholders.Count} placeholders active (scroller window empty)";
+            if (boundVisible == 0) return $"{activePh} active placeholders but none has a visible bound row";
+            return null;
+        }
+
+        private static GameObject BoundGo(Binding b)
+        {
+            if (b.isHeader) return b.slot >= 0 && b.slot < headerPool.Count ? headerPool[b.slot].go : null;
+            return b.slot >= 0 && b.slot < songPool.Count ? songPool[b.slot].go : null;
+        }
+
+        /// <summary>Full state snapshot for SongListDiag reports.</summary>
+        public static string DiagState()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"  active={active}, generation={generation}, view={view.Count} rows ({viewSongIDs.Count} songs, {viewMapKeys.Count} maps), " +
+                          $"wrapBuffer={wrapBuffer}, physical={PhysicalRowCount}");
+
+            int kHeader = 0, kSong = 0, kAction = 0, kDl = 0;
+            for (int i = 0; i < view.Count; i++)
+            {
+                switch (view[i].kind)
+                {
+                    case ViewRowKind.FolderHeader: kHeader++; break;
+                    case ViewRowKind.Song: kSong++; break;
+                    case ViewRowKind.Action: kAction++; break;
+                    case ViewRowKind.DownloadableSong: kDl++; break;
+                }
+            }
+            sb.AppendLine($"  row kinds: headers={kHeader}, songs={kSong}, actions={kAction}, downloadable={kDl}");
+            if (view.Count > 0)
+            {
+                var first = new List<string>();
+                for (int i = 0; i < view.Count && i < 5; i++) first.Add($"{view[i].kind}:{RowKey(view[i])}");
+                sb.AppendLine("  first rows: " + string.Join(", ", first));
+            }
+
+            sb.AppendLine("  songSelect=" + SongListDiag.Obj(songSelect) +
+                          (songSelect != null ? $" path={SongListDiag.PathOf(songSelect.transform)} activeInHierarchy={songSelect.gameObject.activeInHierarchy}" : "") +
+                          $", wiredPtr={(wiredSongSelectPtr == IntPtr.Zero ? "none" : "set")}");
+            try
+            {
+                var live = UnityEngine.Object.FindObjectOfType<SongSelect>();
+                sb.AppendLine("  FindObjectOfType<SongSelect>=" + SongListDiag.Obj(live) +
+                              (live != null && songSelect != null ? $" sameAsCached={live.Pointer == songSelect.Pointer}" : ""));
+            }
+            catch (Exception e) { sb.AppendLine("  FindObjectOfType<SongSelect> failed: " + e.Message); }
+
+            if (scroller != null)
+            {
+                int mRows = -1;
+                try { if (scroller.mRows != null) mRows = scroller.mRows.Count; } catch { }
+                sb.AppendLine($"  scroller: go={SongListDiag.GoState(scroller.gameObject)}, mRows={mRows}, scrollIdx={scroller.GetScrollIndex():0.00}, " +
+                              $"mIndex={scroller.mIndex:0.00}, mDest={scroller.mDestinationIndex:0.00}, displayCount={scroller.displayCount:0.0}, " +
+                              $"lastIntended={lastIntendedPhysicalScroll:0.00}, dirtiedByInput={scrollDirtiedByInput}");
+            }
+            else sb.AppendLine("  scroller=" + SongListDiag.Obj(scroller));
+
+            if (scrollParent != null)
+            {
+                sb.AppendLine($"  scrollParent: {SongListDiag.GoState(scrollParent.gameObject)}, path={SongListDiag.PathOf(scrollParent)}, " +
+                              $"localPos={SongListDiag.V3(scrollParent.localPosition)}, localScale={SongListDiag.V3(scrollParent.localScale)}, " +
+                              $"lossyScale={SongListDiag.V3(scrollParent.lossyScale)}, childCount={scrollParent.childCount}");
+            }
+            else sb.AppendLine("  scrollParent=" + SongListDiag.Obj(scrollParent));
+
+            int phNull = 0, phActive = 0, boundVisible = 0, boundHidden = 0, unbound = 0;
+            string firstBound = null;
+            for (int i = 0; i < placeholders.Count; i++)
+            {
+                var ph = placeholders[i];
+                if (ph == null) { phNull++; continue; }
+                if (!ph.activeSelf) continue;
+                phActive++;
+                if (!rowBindings.TryGetValue(i, out Binding b)) { unbound++; continue; }
+                var go = BoundGo(b);
+                if (go != null && go.activeInHierarchy)
+                {
+                    boundVisible++;
+                    if (firstBound == null)
+                        firstBound = $"row {i} {(b.isHeader ? "header" : "song")} slot {b.slot}, phLocalPos={SongListDiag.V3(ph.transform.localPosition)}, " +
+                                     $"goParentIsPh={(go.transform.parent != null && go.transform.parent.gameObject.Pointer == ph.Pointer)}";
+                }
+                else boundHidden++;
+            }
+            sb.AppendLine($"  placeholders={placeholders.Count} (null/destroyed={phNull}, active={phActive}), bindings={rowBindings.Count}, " +
+                          $"activeBoundVisible={boundVisible}, activeBoundHidden={boundHidden}, activeUnbound={unbound}, placeholderPoolFree={placeholderPool.Count}");
+            if (firstBound != null) sb.AppendLine("  first visible bound: " + firstBound);
+
+            int songUse = 0, songDead = 0, hdrUse = 0, hdrDead = 0;
+            foreach (var pi in songPool) { if (pi.inUse) songUse++; if (pi.go == null) songDead++; }
+            foreach (var hi in headerPool) { if (hi.inUse) hdrUse++; if (hi.go == null) hdrDead++; }
+            sb.AppendLine($"  songPool={songPool.Count} (inUse={songUse}, destroyed={songDead}), headerPool={headerPool.Count} (inUse={hdrUse}, destroyed={hdrDead}), " +
+                          $"warming={warming}, poolWarming={poolWarming}, hiddenHolder={SongListDiag.Obj(hiddenHolder)}");
+
+            int btnCount = -1;
+            try { if (songSelect != null && songSelect.mSongButtons != null) btnCount = songSelect.mSongButtons.Count; } catch { }
+            sb.Append($"  mSongButtons={btnCount}, hasSavedScroll={hasSavedScroll}, savedScrollOffset={savedScrollOffset:0.00}, selectedAction={SelectedActionId ?? "none"}");
+            return sb.ToString();
         }
 
         /// <summary>Re-applies the last position we deliberately set, directly to the native fields.
@@ -2225,6 +2372,8 @@ namespace ExScoringMod
         {
             // The native campaign page has its own SongSelect: it isn't ours.
             if (CampaignFolders.IsCampaignSongSelect(__instance)) return;
+            SongListDiag.Event($"[VList] ShowSongList prefix: SongSelect={SongListDiag.Obj(__instance)}, vlistActive={VirtualSongList.IsActive}, " +
+                               $"menuState={MenuState.GetState()}");
             VirtualSongList.LogStateBeforeRebuild();
             if (VirtualSongList.IsActive) VirtualSongList.Teardown();
         }
@@ -2243,8 +2392,9 @@ namespace ExScoringMod
             if (CampaignFolders.IsCampaignSongSelect(__instance)) return __exception; // not ours
 
             DebugLog.Log("[VList] Swallowed ShowSongList exception: " + __exception.Message);
+            SongListDiag.Event($"[VList] ShowSongList threw (swallowed): {__exception.GetType().Name}: {__exception.Message}; rebuilding from the finalizer");
             try { FolderRowManager.Rebuild(__instance); }
-            catch (Exception e) { DebugLog.Log("[VList] post-exception rebuild failed: " + e); }
+            catch (Exception e) { SongListDiag.Error("ShowSongList finalizer rebuild", e); }
             return null; // suppress
         }
     }
