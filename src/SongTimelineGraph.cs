@@ -60,7 +60,7 @@ namespace ExScoringMod
             }
             lr.startWidth = 0.04f;
             lr.endWidth = 0.04f;
-            lr.material = new Material(Shader.Find("Sprites/Default"));
+            lr.sharedMaterial = GetGraphMaterial(GraphMaterialShaderDefaultQueue);
             lr.startColor = Color.white;
             lr.endColor = Color.white;
             lr.sortingOrder = 0;
@@ -70,34 +70,11 @@ namespace ExScoringMod
         // timeline and want a bit more visual weight to stay legible individually.
         private const float TimingDotSizeMultiplier = 1.5f;
 
-        private static void CreateTimingDot(Transform parent, Vector3 localPos, Color color, Target.TargetBehavior behavior)
+        /// <summary>One timeline dot: same shape as AimGraph's, 50% bigger, with the same
+        /// 1.35x black outline behind it.</summary>
+        private static void AddTimingDot(GraphDotBatch dots, Vector3 localPos, Color color, Target.TargetBehavior behavior)
         {
-            // Black outline: same shape, slightly larger, drawn first/behind — same treatment as
-            // AimGraph's dots (shared BuildDotMesh helper).
-            GameObject outlineGo = new GameObject("TimingDotOutline");
-            outlineGo.transform.SetParent(parent, false);
-            outlineGo.layer = parent.gameObject.layer;
-            outlineGo.transform.localPosition = localPos;
-
-            MeshFilter outlineMf = outlineGo.AddComponent<MeshFilter>();
-            outlineMf.mesh = BuildDotMesh(behavior, Color.black, TimingDotSizeMultiplier * 1.35f);
-
-            MeshRenderer outlineMr = outlineGo.AddComponent<MeshRenderer>();
-            outlineMr.material = new Material(Shader.Find("Sprites/Default"));
-            outlineMr.material.renderQueue = 3100;
-
-            // Colored fill on top.
-            GameObject go = new GameObject("TimingDot");
-            go.transform.SetParent(parent, false);
-            go.layer = parent.gameObject.layer;
-            go.transform.localPosition = localPos;
-
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = BuildDotMesh(behavior, color, TimingDotSizeMultiplier);
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 3101;
+            dots.Add(localPos, color, behavior, TimingDotSizeMultiplier, TimingDotSizeMultiplier * 1.35f);
         }
 
         private const int SongTimelineIntensityBinCount = 60;
@@ -187,12 +164,8 @@ namespace ExScoringMod
             mesh.triangles = triangles;
             mesh.RecalculateNormals();
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = mesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2800; // behind judgement bands (2900), health line, dots, labels
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2800); // behind judgement bands (2900), health line, dots, labels
         }
 
         private static void CreateSongTimelineMeleeStripBackground(Transform parent)
@@ -217,12 +190,8 @@ namespace ExScoringMod
             mesh.triangles = new int[] { 0, 1, 2, 0, 2, 3 };
             mesh.RecalculateNormals();
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = mesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2900;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2900);
         }
 
         private static void CreateSongTimelineCenterLine(Transform parent)
@@ -238,7 +207,7 @@ namespace ExScoringMod
             lr.SetPosition(1, new Vector3(SongTimelineWidth / 2f, 0f, 0f));
             lr.startWidth = 0.03f;
             lr.endWidth = 0.03f;
-            lr.material = new Material(Shader.Find("Sprites/Default"));
+            lr.sharedMaterial = GetGraphMaterial(GraphMaterialShaderDefaultQueue);
             lr.startColor = Color.white;
             lr.endColor = Color.white;
             lr.sortingOrder = 2;
@@ -289,12 +258,8 @@ namespace ExScoringMod
             mesh.triangles = new int[] { 0, 1, 2, 0, 2, 3 };
             mesh.RecalculateNormals();
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = mesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2900; // behind the health line, dots, center line, and labels
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2900); // behind the health line, dots, center line, and labels
         }
 
         /// <summary>
@@ -333,6 +298,10 @@ namespace ExScoringMod
 
             CreateSongTimelineMeleeStripBackground(songTimelineGraphObject.transform);
 
+            // Every dot (timing shots and melee) goes into one batch, drawn as a few combined
+            // meshes instead of two GameObjects per dot (see GraphDotBatch in AimGraph.cs).
+            var dots = new GraphDotBatch();
+
             foreach (var cue in exCues)
             {
                 if (cue.miss) continue;
@@ -343,7 +312,7 @@ namespace ExScoringMod
                 y = Mathf.Clamp(y, -SongTimelineHalfHeight, SongTimelineHalfHeight);
 
                 Color color = ChainArrow.GetStatsHandColor(cue.handType);
-                CreateTimingDot(songTimelineGraphObject.transform, new Vector3(x, y, 0f), color, cue.behavior);
+                AddTimingDot(dots, new Vector3(x, y, 0f), color, cue.behavior);
             }
 
             // Melee cues have no timing offset to plot at all — they just sit in a row in the small
@@ -368,8 +337,10 @@ namespace ExScoringMod
                 meleeTickRowUsage[cue.tick] = rowIndex + 1;
                 float y = rowIndex == 0 ? SongTimelineMeleeStripBottomRowY : SongTimelineMeleeStripTopRowY;
 
-                CreateTimingDot(songTimelineGraphObject.transform, new Vector3(x, y, 0f), color, cue.behavior);
+                AddTimingDot(dots, new Vector3(x, y, 0f), color, cue.behavior);
             }
+
+            dots.Build(songTimelineGraphObject.transform, "TimingDot", 3100, 3101);
 
             songTimelineGraphObjects[context] = songTimelineGraphObject;
             return songTimelineGraphObject;
@@ -379,7 +350,7 @@ namespace ExScoringMod
         {
             if (songTimelineGraphObjects.TryGetValue(context, out GameObject existing) && existing != null)
             {
-                GameObject.Destroy(existing);
+                DestroyGraphWithMeshes(existing);
             }
             songTimelineGraphObjects.Remove(context);
         }

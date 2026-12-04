@@ -1301,6 +1301,30 @@ namespace ExScoringMod
         // so this hook point is proven safe.
         private static Dictionary<int, Vector3> resolvedIntersectionByIndex = new Dictionary<int, Vector3>();
 
+        /// <summary>
+        /// For SpectatorEvents (through TargetHitWatcher): where the shot that hit cue index met its
+        /// target, the same point native passed to Target.OnHit. A cue not scored yet (a Hold until
+        /// it completes) still has it in resolvedIntersectionByIndex; a scored one has it on its
+        /// ExCue (CommitExCue clears the cache in the same call as the hit). False = not known.
+        /// </summary>
+        internal static bool TryGetHitIntersection(int index, out Vector3 point)
+        {
+            if (resolvedIntersectionByIndex.TryGetValue(index, out point)) return true;
+
+            // Only the last few: the hit was committed this frame.
+            int stop = Math.Max(0, exCues.Count - 16);
+            for (int i = exCues.Count - 1; i >= stop; i--)
+            {
+                ExCue c = exCues[i];
+                if (c == null || c.index != index) continue;
+                if (c.intersectionPoint == Vector3.zero) break;
+                point = c.intersectionPoint;
+                return true;
+            }
+            point = Vector3.zero;
+            return false;
+        }
+
         [HarmonyPatch(typeof(Gun), "FindBestIntersection")]
         private static class FindBestIntersectionCapturePatch
         {

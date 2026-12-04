@@ -193,12 +193,8 @@ namespace ExScoringMod
             go.transform.SetParent(parent, false);
             go.layer = parent.gameObject.layer;
 
-            MeshFilter meshFilter = go.AddComponent<MeshFilter>();
-            meshFilter.mesh = BuildHistogramMesh(counts, maxCount, color, flipDown);
-
-            MeshRenderer meshRenderer = go.AddComponent<MeshRenderer>();
-            meshRenderer.material = new Material(Shader.Find("Sprites/Default"));
-            meshRenderer.material.renderQueue = 3100;
+            go.AddComponent<MeshFilter>().sharedMesh = BuildHistogramMesh(counts, maxCount, color, flipDown);
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(3100);
 
             return go;
         }
@@ -302,7 +298,7 @@ namespace ExScoringMod
             lr.SetPosition(1, new Vector3(0f, TimingGraphHalfHeight, 0f));
             lr.startWidth = 0.04f;
             lr.endWidth = 0.04f;
-            lr.material = new Material(Shader.Find("Sprites/Default"));
+            lr.sharedMaterial = GetGraphMaterial(GraphMaterialShaderDefaultQueue);
             lr.startColor = Color.white;
             lr.endColor = Color.white;
             lr.sortingOrder = 2; // draw above the judgement threshold lines too
@@ -352,12 +348,8 @@ namespace ExScoringMod
             mesh.triangles = new int[] { 0, 1, 2, 0, 2, 3 };
             mesh.RecalculateNormals();
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = mesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2900; // behind the histogram bars, center line, and labels
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2900); // behind the histogram bars, center line, and labels
         }
 
         public static void DestroyTimingGraph(string context)
@@ -371,9 +363,66 @@ namespace ExScoringMod
         {
             if (timingGraphObjects.TryGetValue(key, out GameObject existing) && existing != null)
             {
-                GameObject.Destroy(existing);
+                DestroyGraphWithMeshes(existing);
             }
             timingGraphObjects.Remove(key);
+        }
+
+        // ---- Shared by the stats graphs (TimingGraph, AimGraph, SongTimelineGraph) ----
+
+        /// <summary>Key for GetGraphMaterial: keep the shader's own render queue (what a plain
+        /// new Material(Sprites/Default) had, used by the graphs' LineRenderers).</summary>
+        private const int GraphMaterialShaderDefaultQueue = -1;
+
+        // One Sprites/Default material per render queue, shared by every graph object. The graphs
+        // used to make a new material per object (two per dot), which kept Unity from batching them
+        // and leaked a material every time a graph was rebuilt (2026-12-01 lag fix).
+        private static readonly Dictionary<int, Material> graphMaterials = new Dictionary<int, Material>();
+
+        private static Material GetGraphMaterial(int renderQueue)
+        {
+            if (graphMaterials.TryGetValue(renderQueue, out Material material) && material != null) return material;
+
+            material = new Material(Shader.Find("Sprites/Default"));
+            material.name = "ExScoring graph (" + renderQueue + ")";
+            material.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            if (renderQueue != GraphMaterialShaderDefaultQueue) material.renderQueue = renderQueue;
+            graphMaterials[renderQueue] = material;
+            return material;
+        }
+
+        /// <summary>A child GameObject on the parent's layer drawing `mesh` with the shared graph
+        /// material for `renderQueue`.</summary>
+        private static GameObject CreateGraphMeshObject(Transform parent, string name, Mesh mesh, int renderQueue)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.layer = parent.gameObject.layer;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(renderQueue);
+            return go;
+        }
+
+        /// <summary>
+        /// Destroys a graph together with the meshes it built. GameObject.Destroy alone leaves
+        /// every generated Mesh behind until the next scene unload, so each rebuild of a dense
+        /// graph used to leak thousands of them. Text objects (TextMeshPro) are skipped: they own
+        /// and destroy their own mesh. Only for graphs whose meshes are all generated here, never
+        /// for one holding copies of game prefabs (ChainGraph's chain picture shares the prefab's
+        /// meshes).
+        /// </summary>
+        private static void DestroyGraphWithMeshes(GameObject graph)
+        {
+            var filters = graph.GetComponentsInChildren<MeshFilter>(true);
+            for (int i = 0; i < filters.Length; i++)
+            {
+                MeshFilter filter = filters[i];
+                if (filter == null) continue;
+                if (filter.GetComponent<TMP_Text>() != null) continue;
+                Mesh mesh = filter.sharedMesh;
+                if (mesh != null) GameObject.Destroy(mesh);
+            }
+            GameObject.Destroy(graph);
         }
 
         /// <summary>

@@ -209,33 +209,160 @@ namespace ExScoringMod
             }
         }
 
-        private static void CreateAimDot(Transform parent, Vector3 localPos, Color color, Target.TargetBehavior behavior)
+        // Shape sizes shared by BuildDotMesh and GraphDotBatch, so a batched dot looks exactly
+        // like the single-mesh dot it replaced.
+        private const float GraphDotRadius = 0.04f;
+        private const int GraphDotCircleSegments = 16;
+
+        /// <summary>How many vertices AppendDotShape adds for a behavior (circle 17, diamond 5, rect 4).</summary>
+        private static int GetDotShapeVertexCount(Target.TargetBehavior behavior)
         {
-            // Black outline: same shape, slightly larger, drawn first/behind.
-            GameObject outlineGo = new GameObject("AimDotOutline");
-            outlineGo.transform.SetParent(parent, false);
-            outlineGo.layer = parent.gameObject.layer;
-            outlineGo.transform.localPosition = localPos;
+            switch (behavior)
+            {
+                case Target.TargetBehavior.Hold:
+                case Target.TargetBehavior.ChainStart:
+                    return 5;
+                case Target.TargetBehavior.Horizontal:
+                case Target.TargetBehavior.Vertical:
+                    return 4;
+                default:
+                    return GraphDotCircleSegments + 1;
+            }
+        }
 
-            MeshFilter outlineMf = outlineGo.AddComponent<MeshFilter>();
-            outlineMf.mesh = BuildDotMesh(behavior, Color.black, 1.35f);
+        /// <summary>Appends one dot's shape (same shapes and sizes as BuildDotMesh), centered on
+        /// `center`, to a combined mesh's buffers.</summary>
+        private static void AppendDotShape(List<Vector3> vertices, List<Color> colors, List<int> triangles,
+            Target.TargetBehavior behavior, Vector3 center, Color color, float sizeMultiplier)
+        {
+            int b = vertices.Count;
+            switch (behavior)
+            {
+                case Target.TargetBehavior.Hold:
+                case Target.TargetBehavior.ChainStart:
+                    {
+                        float r = GraphDotRadius * 1.3f * sizeMultiplier;
+                        vertices.Add(center);
+                        vertices.Add(center + new Vector3(0f, r, 0f));
+                        vertices.Add(center + new Vector3(r, 0f, 0f));
+                        vertices.Add(center + new Vector3(0f, -r, 0f));
+                        vertices.Add(center + new Vector3(-r, 0f, 0f));
+                        for (int i = 0; i < 5; i++) colors.Add(color);
+                        triangles.Add(b); triangles.Add(b + 1); triangles.Add(b + 2);
+                        triangles.Add(b); triangles.Add(b + 2); triangles.Add(b + 3);
+                        triangles.Add(b); triangles.Add(b + 3); triangles.Add(b + 4);
+                        triangles.Add(b); triangles.Add(b + 4); triangles.Add(b + 1);
+                        return;
+                    }
+                case Target.TargetBehavior.Horizontal:
+                case Target.TargetBehavior.Vertical:
+                    {
+                        bool horizontal = behavior == Target.TargetBehavior.Horizontal;
+                        float hw = GraphDotRadius * (horizontal ? 1.6f : 0.5f) * sizeMultiplier;
+                        float hh = GraphDotRadius * (horizontal ? 0.5f : 1.6f) * sizeMultiplier;
+                        vertices.Add(center + new Vector3(-hw, -hh, 0f));
+                        vertices.Add(center + new Vector3(-hw, hh, 0f));
+                        vertices.Add(center + new Vector3(hw, hh, 0f));
+                        vertices.Add(center + new Vector3(hw, -hh, 0f));
+                        for (int i = 0; i < 4; i++) colors.Add(color);
+                        triangles.Add(b); triangles.Add(b + 1); triangles.Add(b + 2);
+                        triangles.Add(b); triangles.Add(b + 2); triangles.Add(b + 3);
+                        return;
+                    }
+                default: // Standard
+                    {
+                        float r = GraphDotRadius * sizeMultiplier;
+                        vertices.Add(center);
+                        colors.Add(color);
+                        for (int i = 0; i < GraphDotCircleSegments; i++)
+                        {
+                            float angle = (i / (float)GraphDotCircleSegments) * (float)System.Math.PI * 2f;
+                            vertices.Add(center + new Vector3(Mathf.Cos(angle) * r, Mathf.Sin(angle) * r, 0f));
+                            colors.Add(color);
+                        }
+                        for (int i = 0; i < GraphDotCircleSegments; i++)
+                        {
+                            int next = (i + 1) % GraphDotCircleSegments;
+                            triangles.Add(b); triangles.Add(b + 1 + i); triangles.Add(b + 1 + next);
+                        }
+                        return;
+                    }
+            }
+        }
 
-            MeshRenderer outlineMr = outlineGo.AddComponent<MeshRenderer>();
-            outlineMr.material = new Material(Shader.Find("Sprites/Default"));
-            outlineMr.material.renderQueue = 3100; // above bands, below the fill
+        /// <summary>
+        /// Collects a graph's dots and draws them all as a few combined meshes instead of two
+        /// GameObjects (outline + fill), two meshes and two materials per dot. With one object per
+        /// dot, a dense song's stats panel had thousands of unbatchable draw calls every frame
+        /// (2026-12-01 lag fix).
+        ///
+        /// Outlines and fills go in separate meshes on the same render queues as before (3100 and
+        /// 3101), so every outline is still drawn behind every fill. A mesh is split before it would
+        /// pass the 16-bit index limit (65535 vertices), so very dense runs still draw.
+        /// </summary>
+        private class GraphDotBatch
+        {
+            private const int MaxVerticesPerMesh = 65000;
 
-            // Colored fill on top.
-            GameObject go = new GameObject("AimDot");
-            go.transform.SetParent(parent, false);
-            go.layer = parent.gameObject.layer;
-            go.transform.localPosition = localPos;
+            private struct Dot
+            {
+                public Vector3 center;
+                public Color color;
+                public Target.TargetBehavior behavior;
+                public float fillSize;
+                public float outlineSize;
+            }
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = BuildDotMesh(behavior, color);
+            private readonly List<Dot> dots = new List<Dot>();
 
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 3101; // draw above the radius rings
+            public void Add(Vector3 center, Color color, Target.TargetBehavior behavior, float fillSize, float outlineSize)
+            {
+                dots.Add(new Dot { center = center, color = color, behavior = behavior, fillSize = fillSize, outlineSize = outlineSize });
+            }
+
+            public void Build(Transform parent, string name, int outlineRenderQueue, int fillRenderQueue)
+            {
+                if (dots.Count == 0) return;
+                BuildPass(parent, name + "Outlines", outlineRenderQueue, true);
+                BuildPass(parent, name + "Fills", fillRenderQueue, false);
+            }
+
+            private void BuildPass(Transform parent, string name, int renderQueue, bool outline)
+            {
+                var vertices = new List<Vector3>();
+                var colors = new List<Color>();
+                var triangles = new List<int>();
+                int part = 0;
+
+                foreach (Dot dot in dots)
+                {
+                    if (vertices.Count + GetDotShapeVertexCount(dot.behavior) > MaxVerticesPerMesh)
+                    {
+                        Flush(parent, name, part++, renderQueue, vertices, colors, triangles);
+                    }
+                    AppendDotShape(vertices, colors, triangles, dot.behavior, dot.center,
+                        outline ? Color.black : dot.color, outline ? dot.outlineSize : dot.fillSize);
+                }
+                Flush(parent, name, part, renderQueue, vertices, colors, triangles);
+            }
+
+            private static void Flush(Transform parent, string name, int part, int renderQueue,
+                List<Vector3> vertices, List<Color> colors, List<int> triangles)
+            {
+                if (vertices.Count == 0) return;
+
+                Mesh mesh = new Mesh();
+                mesh.vertices = vertices.ToArray();
+                mesh.colors = colors.ToArray();
+                mesh.triangles = triangles.ToArray();
+                mesh.RecalculateNormals();
+
+                CreateGraphMeshObject(parent, part == 0 ? name : name + "_" + part, mesh, renderQueue);
+
+                vertices.Clear();
+                colors.Clear();
+                triangles.Clear();
+            }
         }
 
         private static void CreateAimBackground(Transform parent, float radius)
@@ -244,12 +371,8 @@ namespace ExScoringMod
             go.transform.SetParent(parent, false);
             go.layer = parent.gameObject.layer;
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = BuildFilledCircleMesh(radius, new Color(0.5f, 0.5f, 0.5f, 0.6f), 48);
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2900; // behind the radius rings and dots
+            go.AddComponent<MeshFilter>().sharedMesh = BuildFilledCircleMesh(radius, new Color(0.5f, 0.5f, 0.5f, 0.6f), 48);
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2900); // behind the radius rings and dots
         }
 
         private static void CreateAimJudgementBand(Transform parent, string name, float innerRadius, float outerRadius, Color color, float alpha = 0.32f)
@@ -260,14 +383,10 @@ namespace ExScoringMod
 
             Color bandColor = new Color(color.r, color.g, color.b, alpha);
 
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.mesh = innerRadius <= 0f
+            go.AddComponent<MeshFilter>().sharedMesh = innerRadius <= 0f
                 ? BuildFilledCircleMesh(outerRadius, bandColor, 48)
                 : BuildAnnulusMesh(innerRadius, outerRadius, bandColor, 48);
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.material = new Material(Shader.Find("Sprites/Default"));
-            mr.material.renderQueue = 2950; // above the grey background, below the dots
+            go.AddComponent<MeshRenderer>().sharedMaterial = GetGraphMaterial(2950); // above the grey background, below the dots
         }
 
         private static void CreateAimCircleOutline(Transform parent, string name, float radius, Color color, int segments = 48)
@@ -287,7 +406,7 @@ namespace ExScoringMod
             }
             lr.startWidth = 0.03f;
             lr.endWidth = 0.03f;
-            lr.material = new Material(Shader.Find("Sprites/Default"));
+            lr.sharedMaterial = GetGraphMaterial(GraphMaterialShaderDefaultQueue);
             lr.startColor = color;
             lr.endColor = color;
             lr.sortingOrder = 1;
@@ -349,6 +468,8 @@ namespace ExScoringMod
                 CreateAimCircleOutline(aimGraphObject.transform, band.judgement + "Radius", band.outer * scale, color);
             }
 
+            // All dots go into one batch, drawn as a few combined meshes (see GraphDotBatch).
+            var dots = new GraphDotBatch();
             foreach (var cue in exCues)
             {
                 if (!aimBehaviors.Contains(cue.behavior)) continue;
@@ -389,8 +510,9 @@ namespace ExScoringMod
                 {
                     dotColor = new Color(dotColor.r * 0.45f, dotColor.g * 0.45f, dotColor.b * 0.45f, dotColor.a);
                 }
-                CreateAimDot(aimGraphObject.transform, dotLocalPos, dotColor, cue.behavior);
+                dots.Add(dotLocalPos, dotColor, cue.behavior, 1f, 1.35f);
             }
+            dots.Build(aimGraphObject.transform, "AimDot", 3100, 3101); // outlines above bands, fills above outlines
 
             aimGraphObjects[context] = aimGraphObject;
             return aimGraphObject;
@@ -400,7 +522,7 @@ namespace ExScoringMod
         {
             if (aimGraphObjects.TryGetValue(context, out GameObject existing) && existing != null)
             {
-                GameObject.Destroy(existing);
+                DestroyGraphWithMeshes(existing);
             }
             aimGraphObjects.Remove(context);
         }

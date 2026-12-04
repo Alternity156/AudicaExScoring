@@ -23,7 +23,8 @@ namespace ExScoringMod
     /// MelonLogger.LogError, so it shows even with debug logs off and can't be missed.
     ///
     /// Hooked from GetScoreForCuePatch.Postfix (Hooks.cs) via OnCueScored, on the first scoring of
-    /// each cue only (after the processedCuesIndexes check).
+    /// each cue only (after the processedCuesIndexes check). Hits come from TargetHitWatcher
+    /// (OnTargetHit): Target.OnHit must not be patched (2026-12-01, wrong-gun hits).
     ///
     /// Recording (2026-12-01): events are kept as plain values in one list per run and only turned
     /// into text when an anomaly is reported. They used to be formatted strings, five or so per
@@ -103,6 +104,9 @@ namespace ExScoringMod
             try
             {
                 EnsureRun();
+                // A shot is scored inside OnHit, before the watcher's end-of-frame scan: record the hit first.
+                Target hitTarget = cue.target;
+                if ((object)hitTarget != null) TargetHitWatcher.Check(hitTarget);
                 Event ev = NewEvent(cue, Kind.Scored);
                 Record(ev);
 
@@ -143,6 +147,29 @@ namespace ExScoringMod
                     Add(ref reasons, $"spawned {info.spawnCount} time(s) this run");
 
                 if (reasons != null) Report(cue, "scored", reasons);
+            }
+            catch (Exception e)
+            {
+                LogErrorOnce(e);
+            }
+        }
+
+        /// <summary>
+        /// From TargetHitWatcher: a target was hit (its cue turned to success this frame). This
+        /// was a Target.OnHit postfix, which let the wrong gun hit targets again (any patch on
+        /// OnHit does, ChainSustain.cs), so it is detected from cue.success instead. Recorded at
+        /// the end of the hit's frame (or just before the target's completion or destroy).
+        /// </summary>
+        public static void OnTargetHit(Target target, SongCues.Cue cue, Gun gun)
+        {
+            if ((object)target == null || cue == null) return;
+            try
+            {
+                EnsureRun();
+                Event ev = NewEvent(cue, Kind.Hit);
+                AddTarget(ref ev, target);
+                ev.gunHand = gun != null ? (int)gun.hand : -1;
+                Record(ev);
             }
             catch (Exception e)
             {
@@ -385,7 +412,7 @@ namespace ExScoringMod
             MelonLogger.LogError(Tag + "diagnostics error (logged once, scoring unaffected): " + e);
         }
 
-        // ── Patches (all observe only) ──
+        // ── Patches (all observe only; none on Target.OnHit or Gun.Fire, see OnTargetHit) ──
 
         [HarmonyPatch(typeof(Target), "InitFromSpawner", new Type[] { typeof(TargetSpawner.SpawnInfo), typeof(SongCues.Cue) })]
         private static class TargetInitFromSpawnerDiag
@@ -423,29 +450,6 @@ namespace ExScoringMod
             }
         }
 
-        [HarmonyPatch(typeof(Target), "OnHit")]
-        private static class TargetOnHitDiag
-        {
-            private static void Postfix(Target __instance, Gun gun, bool __result)
-            {
-                if (!__result || __instance == null) return;
-                try
-                {
-                    SongCues.Cue cue = __instance.mCue;
-                    if (cue == null) return;
-                    EnsureRun();
-                    Event ev = NewEvent(cue, Kind.Hit);
-                    AddTarget(ref ev, __instance);
-                    ev.gunHand = gun != null ? (int)gun.hand : -1;
-                    Record(ev);
-                }
-                catch (Exception e)
-                {
-                    LogErrorOnce(e);
-                }
-            }
-        }
-
         [HarmonyPatch(typeof(ScoreKeeper), "OnFailure", new Type[] { typeof(SongCues.Cue), typeof(bool), typeof(bool) })]
         private static class ScoreKeeperOnFailureDiag
         {
@@ -475,6 +479,7 @@ namespace ExScoringMod
                 if (__instance == null) return;
                 try
                 {
+                    TargetHitWatcher.Check(__instance); // its hit goes first
                     SongCues.Cue cue = __instance.mCue;
                     if (cue == null) return;
                     EnsureRun();
@@ -498,6 +503,7 @@ namespace ExScoringMod
                 try
                 {
                     if (historyRunId != ExScoring.currentRunId) return; // scene teardown after the run
+                    TargetHitWatcher.Check(__instance); // its hit goes first
                     SongCues.Cue cue = __instance.mCue;
                     if (cue == null) return;
                     Event ev = NewEvent(cue, Kind.Destroy);

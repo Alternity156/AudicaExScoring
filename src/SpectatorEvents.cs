@@ -15,8 +15,9 @@ namespace ExScoringMod
     /// (AudioDriver's Audio tick, the same clock as the poses' songTick):
     /// (every result names its cue by the cue's own tick and pitch: the index the game gives a cue
     /// in a song isn't there on a chart loaded in the menus, log 2026-11-14)
-    ///   hit         Target.OnHit returned true: the gun's hand, shot or melee,
-    ///               and for a shot where the beam met the target (world = their play space)
+    ///   hit         the target's cue turned to success (TargetHitWatcher; Target.OnHit can't be
+    ///               patched): the gun's hand, shot or melee, and for a shot where the beam met
+    ///               the target (world = their play space)
     ///   miss        ScoreKeeper.OnFailure(cue, pass: true): the target went by
     ///   holdBroken  ScoreKeeper.OnFailure for a sustain whose hit was reported: let go
     ///   holdDone    Target.CompleteTarget on a sustain: held to its end
@@ -210,22 +211,27 @@ namespace ExScoringMod
             Replays.RecordEvents(events);
         }
 
-        [HarmonyPatch(typeof(Target), "OnHit")]
-        private static class TargetOnHitPatch
+        /// <summary>
+        /// From TargetHitWatcher: a target was hit (its cue turned to success this frame). Target.OnHit
+        /// is not patched any more: any patch on it lets the wrong gun hit a target (ChainSustain.cs),
+        /// and this one brought that bug back (2026-12-01). The hand is the gun OnHit stored on the
+        /// target (mShotByGun); a shot's point is the one the mod captured from
+        /// Gun.FindBestIntersection, the same point native passed to OnHit.
+        /// </summary>
+        internal static void OnTargetHit(Target target, SongCues.Cue cue, Gun gun)
         {
-            private static void Postfix(Target __instance, Gun gun, Gun.AttackType attackType, Vector3 intersectionPoint, bool __result)
+            if (cue == null || !Capturing) return;
+            try
             {
-                if (!__result || __instance == null) return;
-                try
-                {
-                    bool shot = (int)attackType == 0;
-                    int hand = gun != null ? (int)gun.hand : 0;
-                    Queue(__instance.mCue, Hit, hand, shot, shot, intersectionPoint);
-                }
-                catch
-                {
-                    // never in the way of a hit
-                }
+                bool shot = cue.behavior != Target.TargetBehavior.Melee;
+                int hand = gun != null ? (int)gun.hand : 0;
+                Vector3 point = Vector3.zero;
+                bool hasPoint = shot && ExScoring.TryGetHitIntersection(cue.index, out point);
+                Queue(cue, Hit, hand, shot, hasPoint, point);
+            }
+            catch
+            {
+                // never in the way of a hit
             }
         }
 
@@ -259,7 +265,11 @@ namespace ExScoringMod
                 try
                 {
                     SongCues.Cue cue = __instance != null ? __instance.mCue : null;
-                    if (cue != null && cue.behavior == Target.TargetBehavior.Hold) Queue(cue, HoldDone, 0, false, false, Vector3.zero);
+                    if (cue != null && cue.behavior == Target.TargetBehavior.Hold)
+                    {
+                        TargetHitWatcher.Check(__instance); // its hit goes first
+                        Queue(cue, HoldDone, 0, false, false, Vector3.zero);
+                    }
                 }
                 catch
                 {
