@@ -564,7 +564,8 @@ namespace ExScoringMod
                 AddColorRows(
                     ColorSettings.JudgementImpeccable, ColorSettings.JudgementFantastic,
                     ColorSettings.JudgementExcellent, ColorSettings.JudgementGreat,
-                    ColorSettings.JudgementGood, ColorSettings.JudgementMiss);
+                    ColorSettings.JudgementGood, ColorSettings.JudgementMiss,
+                    ColorSettings.JudgementOK);
                 OptionsMenuClone.AddRow(OptionsMenuClone.CreateButton(0, "Reset Judgements",
                     () => ResetColorSection(ColorSection.Judgements),
                     "Restores the default judgement colours"));
@@ -1001,6 +1002,7 @@ namespace ExScoringMod
                 OptionsMenuFunctions.GetExScorePopupSize();
                 OptionsMenuFunctions.GetExScorePopupOpacity();
                 OptionsMenuFunctions.GetExScorePopupAbbreviated();
+                OptionsMenuFunctions.GetExScorePopupSustainOffset();
 
                 var header = OptionsMenuClone.CreateHeader(0, "EX Score Popup");
                 OptionsMenuClone.AddRow(header);
@@ -1021,7 +1023,12 @@ namespace ExScoringMod
                     () => OptionsMenuFunctions.exScorePopupAbbreviated,
                     v => { OptionsMenuFunctions.exScorePopupAbbreviated = v; OptionsMenuFunctions.SetExScorePopupAbbreviated(v); },
                     "Shortens popup judgements to abbreviations (Impeccable Timing = IT, Great Aim = GrA, Good Chain = GC, etc.)");
-                OptionsMenuClone.AddRow(abbreviatedToggle);
+                var sustainOffsetSlider = OptionsMenuClone.CreateSlider(1, "Sustain Popup Offset",
+                    () => OptionsMenuFunctions.exScorePopupSustainOffset,
+                    v => { OptionsMenuFunctions.exScorePopupSustainOffset = v; OptionsMenuFunctions.SetExScorePopupSustainOffset(v); },
+                    0f, 6f, 0.25f, Config.ExScorePopupSustainOffsetDefault,
+                    v => v.ToString("0.00"));
+                OptionsMenuClone.AddRow(abbreviatedToggle, sustainOffsetSlider);
             }),
 
             new OptionsCategory("opt_debug", "Debug", () =>

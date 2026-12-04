@@ -802,6 +802,14 @@ namespace ExScoringMod
 
                 if (!processedCuesIndexes.Contains(cue.index))
                 {
+                    // A sustain (Hold or chain sustain) that was hit and then broken: still a hit with
+                    // its shot judgement, just without the sustain point (ScoreSustainCue).
+                    if (SustainShotScoring.IsHitSustain(cue))
+                    {
+                        ScoreSustainCue(cue, completed: false);
+                        return;
+                    }
+
                     ExCue exCue = BuildMissExCue(cue);
 
                     // If the player actually made an aim attempt near this target before it was
@@ -1196,12 +1204,45 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// Scores a chain sustain (ChainSustain.cs) when native completes it — at the end of the
-        /// sustain, like a Hold (a broken sustain was already recorded as a miss by OnFailure, same
-        /// as a Hold). Scored as its chain's tail (its own aim is part of the chain average and it
-        /// carries the chain judgement) plus a separate sustain judgement. No timing or shot aim.
+        /// Builds the shot part of a chain sustain (ChainSustain.cs): scored as its chain's tail (its own
+        /// aim is part of the chain average and it carries the chain judgement). No timing or shot aim.
+        /// Called by SustainShotScoring when the tail is traced (SustainShotScoring.cs); the sustain part
+        /// is added when the sustain ends (ScoreSustainCue).
         /// </summary>
-        private static void ScoreChainSustainCue(SongCues.Cue cue)
+        internal static ExCue BuildChainSustainShotExCue(SongCues.Cue cue)
+        {
+            ExCue exCue = new ExCue();
+            exCue.behavior = ChainSustain.Behavior;
+            exCue.handType = cue.handType;
+            exCue.tick = cue.tick;
+            exCue.successTick = cue.successTick;
+            exCue.index = cue.index;
+            exCue.aim = cue.aim;
+            exCue.sustainPercent = 0f;
+            exCue.velocity = 0f; // meleeVelocityAmount holds the chain sustain marker, not a velocity
+            exCue.health = ScoreKeeper.I.GetHealth();
+            exCue.aimAssist = PlayerPreferences.I.AimAssistAmount.mVal;
+            exCue.scoringCalculation = Config.LinearCalculation
+                ? ExCue.ScoringCalculation.Linear
+                : ExCue.ScoringCalculation.Audica;
+
+            exCue.isChainTail = true;
+            exCue.chainAverage = GetChainAverageFromLastNodeCue(cue);
+            exCue.chainJudgement = GetChainJudgement(exCue.chainAverage);
+            return exCue;
+        }
+
+        /// <summary>
+        /// Commits a sustain (Hold or chain sustain) once it ends, from the shot data built when it was
+        /// hit (SustainShotScoring.cs, which shows its popup and overlay shot right then).
+        ///  - completed (Target.CompleteTarget → GetScoreForCue): sustainPercent 1, + the sustain point,
+        ///    and in EX the native completion popup reads "OK".
+        ///  - broken (ScoreKeeper.OnFailure on a hit sustain): still a hit with its timing/aim (or chain)
+        ///    judgement and its real sustainPercent, without the sustain point. No popup (native shows
+        ///    none for a broken sustain). Matches RunDataRecalculator and the server, which already
+        ///    score a hit Hold with sustainPercent below 1 this way (checked on audicaex.org 2026-12-04).
+        /// </summary>
+        private static void ScoreSustainCue(SongCues.Cue cue, bool completed)
         {
             ExCue exCue;
             float exCueScore;
@@ -1210,35 +1251,27 @@ namespace ExScoringMod
 
             try
             {
-                exCue = new ExCue();
-                exCue.behavior = ChainSustain.Behavior;
-                exCue.handType = cue.handType;
-                exCue.tick = cue.tick;
-                exCue.successTick = cue.successTick;
-                exCue.index = cue.index;
-                exCue.aim = cue.aim;
-                exCue.sustainPercent = cue.sustainPercent;
-                exCue.velocity = 0f; // meleeVelocityAmount holds the chain sustain marker, not a velocity
-                exCue.health = ScoreKeeper.I.GetHealth();
-                exCue.aimAssist = PlayerPreferences.I.AimAssistAmount.mVal;
-                exCue.scoringCalculation = Config.LinearCalculation
-                    ? ExCue.ScoringCalculation.Linear
-                    : ExCue.ScoringCalculation.Audica;
+                ExCue shot = SustainShotScoring.TakeShot(cue);
+                if (shot == null) throw new Exception("no shot data for this sustain");
 
-                exCue.isChainTail = true;
-                exCue.chainAverage = GetChainAverageFromLastNodeCue(cue);
-                exCue.chainJudgement = GetChainJudgement(exCue.chainAverage);
+                exCue = shot;
+                exCue.sustainPercent = completed ? Mathf.Max(1f, cue.sustainPercent) : Mathf.Clamp01(cue.sustainPercent);
+                exCue.health = ScoreKeeper.I.GetHealth();
 
                 exCueScore = GetExScoreForExCue(exCue);
 
-                judgementCueScore = GetJudgementScore(exCue.chainJudgement);
+                if (exCue.behavior == ChainSustain.Behavior)
+                    judgementCueScore = GetJudgementScore(exCue.chainJudgement);
+                else
+                    judgementCueScore = GetJudgementScore(exCue.timingJudgement) + GetJudgementScore(exCue.aimJudgement);
+
                 if (exCue.sustainPercent >= 1f) judgementCueScore += 1;
 
-                popupText = GetChainJudgementText(exCue.chainJudgement);
+                popupText = completed ? GetHoldOkText() : null;
             }
             catch (Exception e)
             {
-                LogCueScoringErrorOnce("GetScoreForCue (chain sustain)", cue, e);
+                LogCueScoringErrorOnce(completed ? "GetScoreForCue (sustain)" : "OnFailure (broken sustain)", cue, e);
 
                 exCue = BuildMissExCue(cue);
                 exCueScore = 0f;
@@ -1246,7 +1279,7 @@ namespace ExScoringMod
                 popupText = null;
             }
 
-            exTypePurple = true;
+            exTypePurple = !exCue.miss;
             CommitExCue(cue, exCue, exCueScore, judgementCueScore);
             if (popupText != null) nextPopupText = popupText;
         }
@@ -1469,6 +1502,140 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>
+        /// Builds the ExCue of a shot (timing, aim, chain tail data) from native's timing / aim scores.
+        /// Used by GetScoreForCuePatch for every shot scored on its hit, and by SustainShotScoring for a
+        /// Hold's shot at grab time (the Hold itself is only scored by native when it completes).
+        /// Precise timing: PreciseTiming.LinkPress(cue) must have run for this cue before.
+        /// </summary>
+        internal static ExCue BuildAimExCue(SongCues.Cue cue, float timing, float aim)
+        {
+            ExCue exCue = new ExCue();
+
+            ExCue.ScoringCalculation scoringCalculation = ExCue.ScoringCalculation.Audica;
+            float timingMs = GetTimingMsFromCue(cue);
+
+            if (Config.LinearCalculation)
+            {
+                scoringCalculation = ExCue.ScoringCalculation.Linear;
+            }
+
+            if (cue.behavior == Target.TargetBehavior.Chain && cue.chainNext == null)
+            {
+                exCue.isChainTail = true;
+                exCue.chainAverage = GetChainAverageFromLastNodeCue(cue);
+                exCue.chainJudgement = GetChainJudgement(exCue.chainAverage);
+            }
+
+            Vector3 finalIntersection = Vector3.zero;
+            bool hasIntersection = false;
+
+            // NEW — prefer the value captured directly from Gun.FindBestIntersection's
+            // own output, which is the unambiguous final answer native itself computed.
+            // Falls back to the old approximate-matching approach only if unavailable.
+            if (resolvedIntersectionByIndex.TryGetValue(cue.index, out var resolvedIntersection))
+            {
+                finalIntersection = resolvedIntersection;
+                hasIntersection = true;
+            }
+            else if (pendingAimResults.TryGetValue(cue.index, out var results) && results.Count > 0)
+            {
+                var exactMatches = results.Where(r => Mathf.Approximately(r.aimScore, aim)).ToList();
+                var match = exactMatches.Count > 0
+                    ? exactMatches[0]
+                    : results.OrderByDescending(r => r.aimScore).First();
+                finalIntersection = match.intersectionPoint;
+                hasIntersection = true;
+            }
+
+            // The target can already be gone when native scores the cue (seen online: one cue
+            // with cue.target == null, scored repeatedly). Fall back to what CalculateAim cached.
+            bool targetAlive = cue.target != null;
+
+            // Use the ROTATION cached at CalculateAim time (pre-spin), not a live query —
+            // confirmed via pointer-matched comparison that a Hold target's contact
+            // rotation drifts as it visually spins during the hold, while its position
+            // does not. Falls back to a live query if no cached entry exists (e.g. Melee/
+            // Chain, which never go through CalculateAim the same way).
+            Quaternion finalContactRotation;
+            if (firstContactRotationByIndex.TryGetValue(cue.index, out var cachedRotation))
+                finalContactRotation = cachedRotation;
+            else if (targetAlive)
+                finalContactRotation = cue.target.transform.rotation;
+            else
+                finalContactRotation = Quaternion.identity;
+
+            bool hasContactPos;
+            Vector3 contactPos;
+            if (targetAlive)
+            {
+                contactPos = cue.target.GetContactPosition();
+                hasContactPos = true;
+            }
+            else if (firstContactPositionByIndex.TryGetValue(cue.index, out var cachedPos))
+            {
+                contactPos = cachedPos;
+                hasContactPos = true;
+            }
+            else
+            {
+                contactPos = Vector3.zero;
+                hasContactPos = false;
+            }
+
+            Judgement timingJudgement = GetTimingJudgement(timingMs);
+            Judgement aimJudgement;
+            if (targetAlive)
+                aimJudgement = GetAimJudgement(cue.target, finalIntersection);
+            else if (hasContactPos && hasIntersection)
+                aimJudgement = GetAimJudgementFromDistance((contactPos - finalIntersection).magnitude);
+            else
+                aimJudgement = Judgement.Miss;
+
+            if (!targetAlive)
+            {
+                LogCueScoringErrorOnce("GetScoreForCue (target null, used cached aim data)", cue,
+                    new Exception($"hasContactPos={hasContactPos} hasIntersection={hasIntersection} aimJudgement={aimJudgement}"));
+            }
+
+            exCue.behavior = cue.behavior;
+            exCue.handType = cue.handType;
+            exCue.tick = cue.tick;
+            exCue.successTick = cue.successTick;
+            exCue.timing = PreciseTiming.GetExTimingScore(cue, timing);
+            exCue.timingMs = timingMs;
+            exCue.nativeTimingMs = GetNativeTimingMsFromCue(cue);
+            exCue.aim = aim;
+            exCue.contactPos = contactPos;
+            exCue.contactRotation = finalContactRotation;
+            exCue.targetHitPos = GetTargetHitPos(exCue.contactPos, exCue.contactRotation, finalIntersection);
+            exCue.intersectionPoint = finalIntersection;
+            exCue.health = ScoreKeeper.I.GetHealth();
+            exCue.velocity = cue.meleeVelocityAmount;
+            exCue.sustainPercent = cue.sustainPercent;
+            exCue.aimAssist = PlayerPreferences.I.AimAssistAmount.mVal;
+            exCue.index = cue.index;
+            exCue.scoringCalculation = scoringCalculation;
+            exCue.timingJudgement = timingJudgement;
+            exCue.aimJudgement = aimJudgement;
+
+            return exCue;
+        }
+
+        /// <summary>
+        /// The timing score native would pass to ScoreData.GetScoreForCue for this cue right now (and
+        /// with Linear Calculation, what GetScoreForCuePatch.Prefix replaces it with). PreciseTiming
+        /// checks the same formula against native's value on every scored cue.
+        /// </summary>
+        internal static float GetNativeTimingScoreArg(SongCues.Cue cue)
+        {
+            if (Config.LinearCalculation) return GetLinearTimingScore(GetTimingMsFromCue(cue));
+
+            float speed = AudioDriver.I != null ? AudioDriver.I.mSpeed : 1f;
+            if (speed <= 0f) speed = 1f;
+            return ScoreKeeper.GetTimingSuccessAmount(GetNativeTimingMsFromCue(cue) / speed);
+        }
+
         [HarmonyPatch(typeof(ScoreData), "GetScoreForCue", new Type[]
         {
             typeof(SongCues.Cue),
@@ -1526,13 +1693,21 @@ namespace ExScoringMod
 
                 if (ChainSustain.IsChainSustain(cue))
                 {
-                    ScoreChainSustainCue(cue);
+                    ScoreSustainCue(cue, completed: true);
                     return;
                 }
 
                 // Logging only (HoldDiagnostics.cs): loudly reports a cue scored with data a real hit
                 // can't have (successTick 0, target gone, unfinished Hold, spawned twice). Changes nothing.
                 HoldDiagnostics.OnCueScored(cue);
+
+                // A Hold's shot part (timing, aim, popup, overlay) was built when it was hit
+                // (SustainShotScoring.cs); here it only gets its sustain part.
+                if (cue.behavior == Target.TargetBehavior.Hold)
+                {
+                    ScoreSustainCue(cue, completed: true);
+                    return;
+                }
 
                 // Everything that can throw happens BEFORE CommitExCue, which is the only place the
                 // max-possible scores and processedCuesIndexes change. If anything below fails, the cue
@@ -1545,114 +1720,7 @@ namespace ExScoringMod
 
                 try
                 {
-                    exCue = new ExCue();
-
-                    ExCue.ScoringCalculation scoringCalculation = ExCue.ScoringCalculation.Audica;
-                    float timingMs = GetTimingMsFromCue(cue);
-
-                    if (Config.LinearCalculation)
-                    {
-                        scoringCalculation = ExCue.ScoringCalculation.Linear;
-                    }
-
-                    if (cue.behavior == Target.TargetBehavior.Chain && cue.chainNext == null)
-                    {
-                        exCue.isChainTail = true;
-                        exCue.chainAverage = GetChainAverageFromLastNodeCue(cue);
-                        exCue.chainJudgement = GetChainJudgement(exCue.chainAverage);
-                    }
-
-                    Vector3 finalIntersection = Vector3.zero;
-                    bool hasIntersection = false;
-
-                    // NEW — prefer the value captured directly from Gun.FindBestIntersection's
-                    // own output, which is the unambiguous final answer native itself computed.
-                    // Falls back to the old approximate-matching approach only if unavailable.
-                    if (resolvedIntersectionByIndex.TryGetValue(cue.index, out var resolvedIntersection))
-                    {
-                        finalIntersection = resolvedIntersection;
-                        hasIntersection = true;
-                    }
-                    else if (pendingAimResults.TryGetValue(cue.index, out var results) && results.Count > 0)
-                    {
-                        var exactMatches = results.Where(r => Mathf.Approximately(r.aimScore, aim)).ToList();
-                        var match = exactMatches.Count > 0
-                            ? exactMatches[0]
-                            : results.OrderByDescending(r => r.aimScore).First();
-                        finalIntersection = match.intersectionPoint;
-                        hasIntersection = true;
-                    }
-
-                    // The target can already be gone when native scores the cue (seen online: one cue
-                    // with cue.target == null, scored repeatedly). Fall back to what CalculateAim cached.
-                    bool targetAlive = cue.target != null;
-
-                    // Use the ROTATION cached at CalculateAim time (pre-spin), not a live query —
-                    // confirmed via pointer-matched comparison that a Hold target's contact
-                    // rotation drifts as it visually spins during the hold, while its position
-                    // does not. Falls back to a live query if no cached entry exists (e.g. Melee/
-                    // Chain, which never go through CalculateAim the same way).
-                    Quaternion finalContactRotation;
-                    if (firstContactRotationByIndex.TryGetValue(cue.index, out var cachedRotation))
-                        finalContactRotation = cachedRotation;
-                    else if (targetAlive)
-                        finalContactRotation = cue.target.transform.rotation;
-                    else
-                        finalContactRotation = Quaternion.identity;
-
-                    bool hasContactPos;
-                    Vector3 contactPos;
-                    if (targetAlive)
-                    {
-                        contactPos = cue.target.GetContactPosition();
-                        hasContactPos = true;
-                    }
-                    else if (firstContactPositionByIndex.TryGetValue(cue.index, out var cachedPos))
-                    {
-                        contactPos = cachedPos;
-                        hasContactPos = true;
-                    }
-                    else
-                    {
-                        contactPos = Vector3.zero;
-                        hasContactPos = false;
-                    }
-
-                    Judgement timingJudgement = GetTimingJudgement(timingMs);
-                    Judgement aimJudgement;
-                    if (targetAlive)
-                        aimJudgement = GetAimJudgement(cue.target, finalIntersection);
-                    else if (hasContactPos && hasIntersection)
-                        aimJudgement = GetAimJudgementFromDistance((contactPos - finalIntersection).magnitude);
-                    else
-                        aimJudgement = Judgement.Miss;
-
-                    if (!targetAlive)
-                    {
-                        LogCueScoringErrorOnce("GetScoreForCue (target null, used cached aim data)", cue,
-                            new Exception($"hasContactPos={hasContactPos} hasIntersection={hasIntersection} aimJudgement={aimJudgement}"));
-                    }
-
-                    exCue.behavior = cue.behavior;
-                    exCue.handType = cue.handType;
-                    exCue.tick = cue.tick;
-                    exCue.successTick = cue.successTick;
-                    exCue.timing = PreciseTiming.GetExTimingScore(cue, timing);
-                    exCue.timingMs = timingMs;
-                    exCue.nativeTimingMs = GetNativeTimingMsFromCue(cue);
-                    exCue.aim = aim;
-                    exCue.contactPos = contactPos;
-                    exCue.contactRotation = finalContactRotation;
-                    exCue.targetHitPos = GetTargetHitPos(exCue.contactPos, exCue.contactRotation, finalIntersection);
-                    exCue.intersectionPoint = finalIntersection;
-                    exCue.health = ScoreKeeper.I.GetHealth();
-                    exCue.velocity = cue.meleeVelocityAmount;
-                    exCue.sustainPercent = cue.sustainPercent;
-                    exCue.aimAssist = PlayerPreferences.I.AimAssistAmount.mVal;
-                    exCue.index = cue.index;
-                    exCue.scoringCalculation = scoringCalculation;
-                    exCue.timingJudgement = timingJudgement;
-                    exCue.aimJudgement = aimJudgement;
+                    exCue = BuildAimExCue(cue, timing, aim);
 
                     exCueScore = GetExScoreForExCue(exCue);
 
@@ -1664,15 +1732,11 @@ namespace ExScoringMod
                         cue.behavior == Target.TargetBehavior.Standard ||
                         cue.behavior == Target.TargetBehavior.Hold)
                     {
-                        judgementCueScore += GetJudgementScore(timingJudgement) + GetJudgementScore(aimJudgement);
+                        judgementCueScore += GetJudgementScore(exCue.timingJudgement) + GetJudgementScore(exCue.aimJudgement);
                     }
                     if (cue.behavior == Target.TargetBehavior.Chain && cue.chainNext == null)
                     {
                         judgementCueScore += GetJudgementScore(exCue.chainJudgement);
-                    }
-                    if (cue.behavior == Target.TargetBehavior.Hold && exCue.sustainPercent == 1)
-                    {
-                        judgementCueScore += 1;
                     }
                     if (cue.behavior == Target.TargetBehavior.Melee && exCue.velocity != 0)
                     {
@@ -1693,7 +1757,7 @@ namespace ExScoringMod
                     }
                     else
                     {
-                        popupText = GetJudgementText(timingJudgement, aimJudgement);
+                        popupText = GetJudgementText(exCue.timingJudgement, exCue.aimJudgement);
                     }
                 }
                 catch (Exception e)
@@ -2052,6 +2116,9 @@ namespace ExScoringMod
             }
         }
 
+        /// <summary>The target whose CompleteTarget is running (null outside it).</summary>
+        private static Target completingTarget;
+
         [HarmonyPatch(typeof(Target), "CompleteTarget")]
         private static class Target_CompleteTarget
         {
@@ -2060,6 +2127,12 @@ namespace ExScoringMod
                 )
             {
                 nextPopupIsScore = true;
+                completingTarget = __instance; // for SustainShotScoring's popup placement check
+            }
+
+            private static void Postfix()
+            {
+                completingTarget = null;
             }
         }
 
@@ -2081,6 +2154,11 @@ namespace ExScoringMod
                 ref string extraText
                 )
             {
+                // Debug log, once per run: where native puts a Hold's completion popup vs where
+                // SustainShotScoring puts the grab-time one, on the same target.
+                if (nextPopupIsScore && (object)completingTarget != null)
+                    SustainShotScoring.CheckPopupPlacement(completingTarget, position, rotation, scale);
+
                 if (nextPopupIsScore && Config.ExType)
                 {
                     nextPopupIsScore = false;

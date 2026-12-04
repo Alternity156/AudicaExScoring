@@ -103,6 +103,10 @@ namespace ExScoringMod
 
             try { HoldDiagnostics.OnTargetHit(e.target, e.cue, gun); }
             catch (Exception ex) { LogErrorOnce("HoldDiagnostics.OnTargetHit", ex); }
+
+            // After SpectatorEvents, so a watcher gets the hit before its grab-time popup.
+            try { ExScoring.SustainShotScoring.OnTargetHit(e.target, e.cue); }
+            catch (Exception ex) { LogErrorOnce("SustainShotScoring.OnTargetHit", ex); }
         }
 
         // ── Patches (none on OnHit or Fire) ──

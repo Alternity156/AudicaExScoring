@@ -97,6 +97,8 @@ namespace ExScoringMod
         public static float ExScorePopupSize;
         public static float ExScorePopupOpacity;
         public static bool ExScorePopupAbbreviated;
+        public const float ExScorePopupSustainOffsetDefault = 6.5f / 3f; // tuned in game 2026-12-04
+        public static float ExScorePopupSustainOffset; // world units below a held sustain (SustainShotScoring)
 
         public static string searchKeyboardHeader = "[Header]Search Keyboard";
         public static float SearchKeyboardPosX;
@@ -266,6 +268,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSize), 100f, "Sets the EX score popup size [10,100,5,100] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupOpacity), 100f, "Sets the EX score popup opacity [0,100,5,100] {P}");
             MelonPrefs.RegisterBool(Category, nameof(ExScorePopupAbbreviated), false, "Shortens EX score popup judgements to abbreviations (e.g. Impeccable Timing = IT, Good Aim = GA)");
+            MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSustainOffset), ExScorePopupSustainOffsetDefault, "How far below a held sustain its EX timing/aim popup shows [0,6,0.25,2.17] {P}");
 
             MelonPrefs.RegisterString(Category, nameof(searchKeyboardHeader), "", "[Header]Search Keyboard");
             MelonPrefs.RegisterFloat(Category, nameof(SearchKeyboardPosX), 0f, "Sets the search keyboard X position [-5,5,0.25,0] {P}");
@@ -403,6 +406,7 @@ namespace ExScoringMod
             ExScorePopupSize = MelonPrefs.GetFloat(Category, nameof(ExScorePopupSize));
             ExScorePopupOpacity = MelonPrefs.GetFloat(Category, nameof(ExScorePopupOpacity));
             ExScorePopupAbbreviated = MelonPrefs.GetBool(Category, nameof(ExScorePopupAbbreviated));
+            ExScorePopupSustainOffset = ClampSustainPopupOffset(MelonPrefs.GetFloat(Category, nameof(ExScorePopupSustainOffset)));
             SearchKeyboardPosX = MelonPrefs.GetFloat(Category, nameof(SearchKeyboardPosX));
             SearchKeyboardPosY = MelonPrefs.GetFloat(Category, nameof(SearchKeyboardPosY));
             SearchKeyboardPosZ = MelonPrefs.GetFloat(Category, nameof(SearchKeyboardPosZ));
@@ -645,6 +649,20 @@ namespace ExScoringMod
         {
             MelonPrefs.SetBool(Category, nameof(ExScorePopupAbbreviated), value);
             ExScorePopupAbbreviated = value;
+            MelonPrefs.SaveConfig();
+        }
+
+        private static float ClampSustainPopupOffset(float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) return ExScorePopupSustainOffsetDefault;
+            return Mathf.Clamp(value, 0f, 6f);
+        }
+
+        public static void UpdateExScorePopupSustainOffset(float value)
+        {
+            value = ClampSustainPopupOffset(value);
+            MelonPrefs.SetFloat(Category, nameof(ExScorePopupSustainOffset), value);
+            ExScorePopupSustainOffset = value;
             MelonPrefs.SaveConfig();
         }
 

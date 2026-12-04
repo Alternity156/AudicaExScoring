@@ -49,12 +49,13 @@ namespace ExScoringMod
         {
             switch (judgement)
             {
-                // Customisable on Options > Colors (ColorSettings). OK follows Fantastic.
+                // Customisable on Options > Colors (ColorSettings).
                 case Judgement.Impeccable:
                     return ColorSettings.JudgementImpeccable.Value;
                 case Judgement.Fantastic:
-                case Judgement.OK:
                     return ColorSettings.JudgementFantastic.Value;
+                case Judgement.OK:
+                    return ColorSettings.JudgementOK.Value;
                 case Judgement.Excellent:
                     return ColorSettings.JudgementExcellent.Value;
                 case Judgement.Great:
@@ -83,6 +84,17 @@ namespace ExScoringMod
                     return judgementGoodWeight;
             }
             return 0f;
+        }
+
+        /// <summary>
+        /// Popup text of a completed sustain (Hold or chain sustain) in EX scoring: the hold confirm
+        /// judgement, "OK" in its own colour (Options > Colors > Judgements). The sustain's timing/aim
+        /// or tracing popup was shown when it was hit (SustainShotScoring.cs).
+        /// </summary>
+        public static string GetHoldOkText()
+        {
+            string colorHex = "#" + ColorUtility.ToHtmlStringRGB(GetJudgementColor(Judgement.OK));
+            return "<color=" + colorHex + ">OK</color>";
         }
 
         public static string GetMeleeJudgementText()

@@ -81,6 +81,9 @@ namespace ExScoringMod
             private static Texture2D dotTexture, tickTexture, discTexture, outlineTexture, smallOutlineTexture;
             private static readonly Dictionary<float, Texture2D> bandTextures = new Dictionary<float, Texture2D>();
 
+            // Cue indexes of sustains whose shot was drawn at grab time (OnSustainShot), not yet committed.
+            private static readonly HashSet<int> sustainShotsDrawn = new HashSet<int>();
+
             private class Marker
             {
                 public RectTransform rect;
@@ -291,31 +294,58 @@ namespace ExScoringMod
                         else exStreak++;
                     }
 
-                    if (!aimBehaviors.Contains(exCue.behavior)) return;
+                    // A sustain's shot was already drawn when it was hit (OnSustainShot).
+                    if (sustainShotsDrawn.Remove(exCue.index)) return;
 
-                    Color hand = ChainArrow.GetHandColor(exCue.handType);
+                    if (!aimBehaviors.Contains(exCue.behavior)) return;
 
                     if (!exCue.miss)
                     {
-                        float ms = exMode ? exCue.timingMs : (exCue.nativeTimingMs ?? exCue.timingMs);
-                        float aimValue = exMode ? GetJudgementScore(exCue.aimJudgement) * 100f : exCue.aim * 100f;
-
-                        timingSum += ms; timingCount++;
-                        aimSum += aimValue; aimCount++;
-                        statsDirty = true;
-
-                        if (ShowTimingBar) SpawnTick(ms, hand);
-                        if (ShowAimCircle) SpawnDot(exCue, hand);
+                        DrawShot(exCue);
                     }
                     else if (exCue.hasMissAimData && ShowAimCircle)
                     {
-                        SpawnDot(exCue, hand); // direction only, on the rim
+                        SpawnDot(exCue, ChainArrow.GetHandColor(exCue.handType)); // direction only, on the rim
                     }
                 }
                 catch (Exception e)
                 {
                     DebugLog.Log("[ScoreOverlay] cue failed: " + e.Message);
                 }
+            }
+
+            /// <summary>
+            /// Called by SustainShotScoring when a Hold is hit, seconds before its cue is committed: draws
+            /// the shot (timing tick, aim dot, averages) right away, in both scoring types. The commit then
+            /// only counts the EX streak. Chain sustains have no shot to draw.
+            /// </summary>
+            public static void OnSustainShot(ExCue exCue)
+            {
+                if (!active || exCue == null || exCue.miss) return;
+                try
+                {
+                    if (!aimBehaviors.Contains(exCue.behavior)) return;
+                    DrawShot(exCue);
+                    sustainShotsDrawn.Add(exCue.index);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[ScoreOverlay] sustain shot failed: " + e.Message);
+                }
+            }
+
+            private static void DrawShot(ExCue exCue)
+            {
+                Color hand = ChainArrow.GetHandColor(exCue.handType);
+                float ms = exMode ? exCue.timingMs : (exCue.nativeTimingMs ?? exCue.timingMs);
+                float aimValue = exMode ? GetJudgementScore(exCue.aimJudgement) * 100f : exCue.aim * 100f;
+
+                timingSum += ms; timingCount++;
+                aimSum += aimValue; aimCount++;
+                statsDirty = true;
+
+                if (ShowTimingBar) SpawnTick(ms, hand);
+                if (ShowAimCircle) SpawnDot(exCue, hand);
             }
 
             private static bool IsFcCounted(Target.TargetBehavior behavior)
@@ -616,6 +646,7 @@ namespace ExScoringMod
             private static void ResetRun()
             {
                 ClearMarkers();
+                sustainShotsDrawn.Clear();
                 exStreak = 0;
                 timingSum = aimSum = 0f;
                 timingCount = aimCount = 0;

@@ -39,13 +39,15 @@ namespace ExScoringMod
     {
         private static Color C(float r, float g, float b) => new Color(r, g, b, 1f);
 
-        // ── Judgements (OK follows Fantastic) ─────────────────────────────────
+        // ── Judgements ───────────────────────────────────────────────────────
         public static readonly ColorSetting JudgementImpeccable = new ColorSetting("ColorJudgementImpeccable", "Impeccable", C(0f, 1f, 1f), ColorSection.Judgements);
         public static readonly ColorSetting JudgementFantastic = new ColorSetting("ColorJudgementFantastic", "Fantastic", C(1f, 1f, 1f), ColorSection.Judgements);
         public static readonly ColorSetting JudgementExcellent = new ColorSetting("ColorJudgementExcellent", "Excellent", C(1f, 0.84f, 0f), ColorSection.Judgements);
         public static readonly ColorSetting JudgementGreat = new ColorSetting("ColorJudgementGreat", "Great", C(0f, 1f, 0f), ColorSection.Judgements);
         public static readonly ColorSetting JudgementGood = new ColorSetting("ColorJudgementGood", "Good", C(0.133f, 0.545f, 0.133f), ColorSection.Judgements);
         public static readonly ColorSetting JudgementMiss = new ColorSetting("ColorJudgementMiss", "Miss", C(1f, 0f, 0f), ColorSection.Judgements);
+        // Hold confirm ("OK" popup when a sustain completes, SustainShotScoring.cs).
+        public static readonly ColorSetting JudgementOK = new ColorSetting("ColorJudgementOK", "OK", C(1f, 1f, 1f), ColorSection.Judgements);
 
         // ── Song list: folders ────────────────────────────────────────────────
         public static readonly ColorSetting FolderFavorites = new ColorSetting("ColorFolderFavorites", "Favorites", C(0.30f, 0.30f, 0.30f), ColorSection.SongList);
@@ -84,7 +86,7 @@ namespace ExScoringMod
         /// <summary>Every setting, in the order they appear on the Colors page.</summary>
         public static readonly List<ColorSetting> All = new List<ColorSetting>
         {
-            JudgementImpeccable, JudgementFantastic, JudgementExcellent, JudgementGreat, JudgementGood, JudgementMiss,
+            JudgementImpeccable, JudgementFantastic, JudgementExcellent, JudgementGreat, JudgementGood, JudgementMiss, JudgementOK,
 
             FolderFavorites, FolderAudica, FolderAudicaDLC, FolderUnsorted,
             FolderSongRequests, FolderSongRequestHistory, FolderLatestMaudica, FolderSearch, FolderOther,

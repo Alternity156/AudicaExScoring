@@ -97,6 +97,7 @@ namespace ExScoringMod
         public static float exScorePopupSize;
         public static float exScorePopupOpacity;
         public static bool exScorePopupAbbreviated;
+        public static float exScorePopupSustainOffset;
         public static float searchKeyboardPosX;
         public static float searchKeyboardPosY;
         public static float searchKeyboardPosZ;
@@ -184,6 +185,17 @@ namespace ExScoringMod
         {
             exScorePopupAbbreviated = value;
             Config.UpdateExScorePopupAbbreviated(value);
+        }
+
+        public static void GetExScorePopupSustainOffset()
+        {
+            exScorePopupSustainOffset = Config.ExScorePopupSustainOffset;
+        }
+
+        public static void SetExScorePopupSustainOffset(float value)
+        {
+            exScorePopupSustainOffset = value;
+            Config.UpdateExScorePopupSustainOffset(value);
         }
 
         public static void GetSearchKeyboardPosX()
