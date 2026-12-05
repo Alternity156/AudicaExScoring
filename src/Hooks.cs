@@ -1725,6 +1725,7 @@ namespace ExScoringMod
                 float exCueScore;
                 float judgementCueScore;
                 string popupText;
+                string chainTailPopupText = null;
 
                 try
                 {
@@ -1761,7 +1762,12 @@ namespace ExScoringMod
                     }
                     else if (cue.behavior == Target.TargetBehavior.Chain && cue.chainNext == null)
                     {
-                        popupText = GetChainJudgementText(exCue.chainJudgement);
+                        // Native creates no score popup for chain nodes, the last one included
+                        // (claude/Chain-Tail-Popup-Findings.md), so the tracing popup is shown by the
+                        // mod itself below. Nothing is queued for native: if it ever does create one
+                        // here, it comes out blank instead of showing the text twice.
+                        chainTailPopupText = GetChainJudgementText(exCue.chainJudgement);
+                        popupText = "";
                     }
                     else
                     {
@@ -1776,11 +1782,16 @@ namespace ExScoringMod
                     exCueScore = 0f;
                     judgementCueScore = 0f;
                     popupText = null; // leave whatever popup text was already queued
+                    chainTailPopupText = null;
                 }
 
                 exTypePurple = true;
                 CommitExCue(cue, exCue, exCueScore, judgementCueScore);
                 if (popupText != null) nextPopupText = popupText;
+
+                // The chain tail's tracing popup, at the node, sized to the node (never throws).
+                if (chainTailPopupText != null)
+                    SustainShotScoring.ShowChainTailPopup(cue, chainTailPopupText);
             }
         }
 

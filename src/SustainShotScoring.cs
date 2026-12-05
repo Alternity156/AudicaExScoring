@@ -174,7 +174,30 @@ namespace ExScoringMod
             /// </summary>
             private static void ShowPopup(SongCues.Cue cue, string text)
             {
-                if (!Config.ExType || string.IsNullOrEmpty(text)) return;
+                CreateExPopup(cue, text, true, "[SustainShot]");
+            }
+
+            /// <summary>
+            /// The tracing judgement popup of a chain's last node, from GetScoreForCuePatch (EX scoring
+            /// only). Native creates no score popup for chain nodes (claude/Chain-Tail-Popup-Findings.md),
+            /// so the mod creates it from the same pool, at native's placement for that node: at the
+            /// node, facing away from the camera, sized to the node (decided 2026-12-05). Never throws.
+            /// </summary>
+            internal static void ShowChainTailPopup(SongCues.Cue cue, string text)
+            {
+                CreateExPopup(cue, text, false, "[ChainTailPopup]");
+            }
+
+            /// <summary>
+            /// Creates an EX popup from ScoreKeeper.scorePopupPool for this cue's target, with
+            /// nextPopupIsScore / nextPopupText set so the TextPopupPool.CreatePopup prefix (Hooks.cs)
+            /// applies the EX size and opacity and its spectator postfix forwards it; both are restored
+            /// afterwards. belowTarget: native's placement moved below the target (a held sustain);
+            /// otherwise native's placement as is. Respects ShowScorePopups. Never throws.
+            /// </summary>
+            private static void CreateExPopup(SongCues.Cue cue, string text, bool belowTarget, string logTag)
+            {
+                if (!Config.ExType || string.IsNullOrEmpty(text) || cue == null) return;
 
                 bool savedIsScore = nextPopupIsScore;
                 string savedText = nextPopupText;
@@ -188,7 +211,13 @@ namespace ExScoringMod
                     Target target = cue.target;
                     if (pool == null || target == null) return;
 
-                    GetPopupPlacement(target, out Vector3 position, out Quaternion rotation, out Vector3 scale);
+                    Vector3 position;
+                    Quaternion rotation;
+                    Vector3 scale;
+                    if (belowTarget)
+                        GetPopupPlacement(target, out position, out rotation, out scale);
+                    else
+                        GetNativePlacement(target, out position, out rotation, out scale);
 
                     nextPopupIsScore = true;
                     nextPopupText = text;
@@ -196,7 +225,7 @@ namespace ExScoringMod
                 }
                 catch (Exception e)
                 {
-                    DebugLog.Log("[SustainShot] popup failed: " + e.Message);
+                    DebugLog.Log(logTag + " popup failed: " + e.Message);
                 }
                 finally
                 {
