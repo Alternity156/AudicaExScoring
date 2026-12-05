@@ -73,12 +73,23 @@ namespace ExScoringMod
                 // Played from a campaign: say which one (ApiContract v2.66). Null otherwise.
                 submitData.campaign = CampaignFolders.BuildRunCampaign(selectedSongData.songID);
 
+                // A run on the campaign's last tier may complete it: once uploaded, ask the server
+                // for the campaign clear (ApiContract v2.68, CampaignClears). Read now, while the
+                // campaign that was played is still swapped in.
+                RunCampaignData lastTierCampaign = null;
+                if (submitData.campaign != null && submitData.campaign.tierIndex >= 0 &&
+                    submitData.campaign.tierIndex == CampaignFolders.CurrentLastTierIndex())
+                {
+                    lastTierCampaign = submitData.campaign;
+                    DebugLog.Log($"[ExScoring] Run {submitData.clientRunId} is on the campaign's last tier (tier {submitData.campaign.tierIndex}), clear report after upload.");
+                }
+
                 string json = JsonConvert.SerializeObject(submitData, runDataSerializerSettings);
                 byte[] gzipBody = GzipCompress(json);
 
                 DebugLog.Log($"[ExScoring] Submitting run {submitData.clientRunId} ({submitData.songId}/{submitData.difficulty})");
                 SetApiSubmitStatus(ApiSubmitStatus.Sending, "Sending score...", Color.white);
-                MelonCoroutines.Start(SubmitRunCoroutine(submitData.songId, submitData.difficulty, gzipBody));
+                MelonCoroutines.Start(SubmitRunCoroutine(submitData.songId, submitData.difficulty, gzipBody, lastTierCampaign));
             }
             catch (Exception ex)
             {
@@ -130,8 +141,11 @@ namespace ExScoringMod
         /// e.g. SongDownloader.cs) only exposes a url-only constructor in this game's Il2Cpp interop
         /// (no way to set custom headers or a raw body), but WWW itself wraps UnityWebRequest
         /// internally, confirming the type is present here — so we use it directly instead.
+        /// <paramref name="lastTierCampaign"/> is the run's campaign when it was played on the
+        /// campaign's last tier (null otherwise): a successful upload then reports the clear.
         /// </summary>
-        private static IEnumerator SubmitRunCoroutine(string songId, string difficulty, byte[] gzipBody)
+        private static IEnumerator SubmitRunCoroutine(string songId, string difficulty, byte[] gzipBody,
+                                                      RunCampaignData lastTierCampaign = null)
         {
             string url = ApiBaseUrl + "/api/runs";
             string submitApiKey = Config.ApiKey; // the account this run is uploaded to (rank cache guard)
@@ -177,6 +191,12 @@ namespace ExScoringMod
                     if (response.mapDataNeeded)
                     {
                         UploadMapDataIfNeeded(songId, difficulty);
+                    }
+
+                    // Campaign clear (ApiContract v2.68): only after the run is on the server.
+                    if (lastTierCampaign != null)
+                    {
+                        CampaignClears.OnLastTierRunUploaded(lastTierCampaign, submitApiKey);
                     }
                 }
                 catch (Exception ex)

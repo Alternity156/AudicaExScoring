@@ -189,6 +189,8 @@ namespace ExScoringMod
                 bool locked = custom == null && IsDifficultyLocked(diff);
                 int pct = CompletionPercent(camp);
                 string sub = locked ? $"Locked · {pct}% complete" : $"{pct}% complete";
+                // Clear badge and "Cleared" for this difficulty (ApiContract v2.68).
+                sub += CampaignClears.DifficultySubSuffix(currentSource.id, currentSource.name, currentSource.creator, diff.ToString());
                 rows.Add(ViewRow.ActionRow(DiffName(diff), EntryColor, () => OnDifficultyShot(diff), sub));
             }
             return rows;
@@ -531,6 +533,7 @@ namespace ExScoringMod
             sessionActive = true;
             HookLobby();
             ServerCampaigns.OnEnterCampaignList(); // fetches the server's campaigns, redraws when they arrive
+            CampaignClears.OnEnterCampaignNav();   // the player's campaign clears (v2.68), redraws when they arrive
         }
 
         /// <summary>Entering the campaign view: lock the difficulty to the campaign's.</summary>
@@ -1027,6 +1030,42 @@ namespace ExScoringMod
             {
                 DebugLog.Log(Tag + "campaign info for the run failed: " + e.Message);
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// The last tier's tierIndex of the campaign being played (the one swapped in, at its
+        /// current difficulty), or -1 if unknown. Counts only tiers with songs, as the official
+        /// structure upload does, so it's the same last tier the server checks a clear against.
+        /// </summary>
+        public static int CurrentLastTierIndex()
+        {
+            try
+            {
+                CampaignStructure cs = CampaignStructure.I;
+                if (cs == null) return -1;
+                CampaignStructure.Campaign camp = cs.GetCampaign(cs.mCurrentCampaignDifficulty);
+                if (camp == null || camp.tiers == null) return -1;
+
+                int last = -1;
+                for (int t = 0; t < camp.tiers.Length; t++)
+                {
+                    CampaignStructure.CampaignTier tier = camp.tiers[t];
+                    if (tier == null || tier.songs == null) continue;
+                    bool hasSong = false;
+                    for (int s = 0; s < tier.songs.Length; s++)
+                    {
+                        CampaignStructure.CampaignSong song = tier.songs[s];
+                        if (song != null && !string.IsNullOrEmpty(song.songID)) { hasSong = true; break; }
+                    }
+                    if (hasSong && tier.tierIndex > last) last = tier.tierIndex;
+                }
+                return last;
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "last tier lookup failed: " + e.Message);
+                return -1;
             }
         }
 

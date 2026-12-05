@@ -66,6 +66,9 @@ namespace ExScoringMod
             public long totalBytes;
             public string folderName;
             public List<string> structureNeeded;
+            // v2.68: per difficulty ("Easy".."Expert"), the clear badge (or null) and how many players cleared it.
+            public Dictionary<string, ExScoring.BadgeInfo> clearBadges;
+            public Dictionary<string, int?> clearCounts;
 
             public bool IsOfficial => source == "official";
             public bool IsCustom => source == "custom";
@@ -249,7 +252,8 @@ namespace ExScoringMod
             FetchList(list =>
             {
                 // A first answer (or a refetch) adds rows: redraw the list if it's still showing.
-                if (list != null && FolderRowManager.InCampaignNav && CampaignFolders.ListViewShown)
+                // The difficulty view too: it shows the clear badges from this list (v2.68).
+                if (list != null && FolderRowManager.InCampaignNav && !FolderRowManager.InCampaignContents)
                     FolderRowManager.RefreshListInPlace();
                 if (!hadList && list != null) DebugLog.Log(Tag + "server campaigns added to the campaign list");
             });
@@ -391,6 +395,19 @@ namespace ExScoringMod
             foreach (CustomCampaigns.Campaign c in CustomCampaigns.All)
                 if (c.name == e.name && (c.creator ?? "") == creator) return c;
             return null;
+        }
+
+        /// <summary>
+        /// The cached server entry for a campaign (official or custom), matched on source + name +
+        /// creator (server null = local ""), or null if the list isn't there or doesn't have it.
+        /// There's only one official campaign, so it's matched on source alone.
+        /// </summary>
+        internal static Entry FindEntry(string source, string name, string creator)
+        {
+            if (entries == null) return null;
+            if (source == "official") return entries.FirstOrDefault(e => e.IsOfficial);
+            string local = creator ?? "";
+            return entries.FirstOrDefault(e => e.source == source && e.name == name && LocalCreator(e.creator) == local);
         }
 
         private static Entry FindServer(CustomCampaigns.Campaign c)

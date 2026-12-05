@@ -119,6 +119,13 @@ namespace ExScoringMod
                 badgeRows.Remove(slot);
         }
 
+        /// <summary>
+        /// The sprite tag for a badge, for text outside the leaderboard (the campaign difficulty
+        /// view's clear badges). "" when there's none yet: a custom icon is downloaded first and
+        /// CampaignClears redraws when it's ready.
+        /// </summary>
+        internal static string BadgeTagFor(BadgeInfo badge) => BadgePrefix(badge);
+
         /// <summary>Called when a row is blanked or handed back to native.</summary>
         internal static void ForgetBadgeRow(int slot)
         {
@@ -246,6 +253,7 @@ namespace ExScoringMod
 
             badgeIconFailedAt.Remove(iconUrl);
             RedrawBadgeRows(badgeId);
+            CampaignClears.OnBadgeIconReady(badgeId); // campaign difficulty view (clear badges, v2.68)
         }
 
         private static byte[] CopyBadgeBytes(UnhollowerBaseLib.Il2CppStructArray<byte> data)
