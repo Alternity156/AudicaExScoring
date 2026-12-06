@@ -143,6 +143,12 @@
       <HintPath>lib\UnityEngine.CoreModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="UnityEngine.Il2CppAssetBundleManager">
+      <HintPath>lib\UnityEngine.Il2CppAssetBundleManager.dll</HintPath>
+    </Reference>
+    <Reference Include="UnityEngine.Il2CppImageConversionManager">
+      <HintPath>lib\UnityEngine.Il2CppImageConversionManager.dll</HintPath>
+    </Reference>
     <Reference Include="UnityEngine.ImageConversionModule">
       <HintPath>lib\UnityEngine.ImageConversionModule.dll</HintPath>
       <Private>False</Private>
@@ -205,6 +211,8 @@
     <Compile Include="src\AimGraph.cs" />
     <Compile Include="src\ApiClient.cs" />
     <Compile Include="src\ApiKeyHelpButton.cs" />
+    <Compile Include="src\Arenas.cs" />
+    <Compile Include="src\ArenaVisuals.cs" />
     <Compile Include="src\AudicaExStatus.cs" />
     <Compile Include="src\AudioNormalizer.cs" />
     <Compile Include="src\AuthorableBridge.cs" />

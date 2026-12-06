@@ -525,6 +525,9 @@ namespace ExScoringMod
 
             new OptionsCategory("opt_customize", "Customize", OptionsMenu.Page.Customization),
 
+            // Custom arenas (ex Arena Loader's "Customize Arena" page): last arena on launch, bloom, skybox.
+            new OptionsCategory(Arenas.OptionsCategoryId, "Arena", () => Arenas.BuildOptions()),
+
             new OptionsCategory(ColorsCategoryId, "Colors", () =>
             {
                 colorSettingRows.Clear();
@@ -1407,8 +1410,8 @@ namespace ExScoringMod
         private static OptionsCategory settingsCategory; // drawn on the Settings menu, or null
         private static bool settingsCustomDrawn;          // our rows are what the Settings menu shows
         // Where our rows go on Main: just above the first header the game adds after its 9th Main
-        // button. That's General (any language), right after the section Arena Loader puts its
-        // "Customize Arena" button in (it adds it next to the 9th button). Not found: bottom.
+        // button. That's General (any language). Arena Loader used to add a "Customize Arena"
+        // button next to the 9th button; EX's Options > Arena replaces it. Not found: bottom.
         private const int SettingsAnchorAfterButtons = 9;
         private static int settingsMainButtonCount;
         private static GameObject settingsGeneralHeader;

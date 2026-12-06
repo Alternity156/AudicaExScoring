@@ -106,6 +106,9 @@ namespace ExScoringMod
         public override void OnApplicationStart()
         {
             Config.RegisterConfig();
+            // Custom arenas (ex Arena Loader): load the .arena files and pick the launch arena as
+            // early as possible. Before CustomCampaigns.Init, which installs reward arenas and reloads.
+            Arenas.Init();
             PlaylistConfig.RegisterConfig();
             MpGameplay.Init();
             ChainSustain.Init();
@@ -540,6 +543,11 @@ namespace ExScoringMod
             Config.OnModSettingsApplied();
         }
 
+        public override void OnSceneWasLoaded(int buildIndex, string sceneName)
+        {
+            Arenas.OnSceneWasLoaded(buildIndex, sceneName); // custom arena shaders, lights, bloom
+        }
+
         public static void StartWatching()
         {
             if (watchCoroutine == null)
@@ -647,6 +655,7 @@ namespace ExScoringMod
             FolderRowManager.TickSortLabels();
             FolderEditMode.Update(); // keeps the launch page hidden behind the Edit Custom Folders panel
             ScoreOverlay.Tick(); // desktop score overlay fade, texts and shot fade-outs
+            Arenas.Tick(); // switches to the last custom arena once the menu is up after launch
 
             // Safety net: never let the search keyboard stay up during a song, even if it was
             // reopened mid-launch or the launch skipped MenuState.SetState.

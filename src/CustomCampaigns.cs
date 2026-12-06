@@ -255,7 +255,7 @@ namespace ExScoringMod
         /// ServerCampaigns). The official campaign is swapped back in first, since campaign
         /// numbers (and so the tier text tokens) can change. New campaigns get their one-time
         /// progress import; progress itself is keyed by name and creator, so it survives an update.
-        /// Then arena and gun files are put in place (ArenaLoader reloads when an arena was added).
+        /// Then arena and gun files are put in place (Arenas reloads when an arena was added).
         /// </summary>
         public static void Reload()
         {
@@ -765,55 +765,16 @@ namespace ExScoringMod
         {
             try
             {
-                MethodInfo m = ArenaLoaderMethod("LoadAllFoundArenas", Type.EmptyTypes);
-                if (m != null)
-                {
-                    m.Invoke(null, null);
-                    DebugLog.Log(Tag + "asked ArenaLoader to load the new arena(s)");
-                }
+                Arenas.LoadAllFoundArenas();
+                DebugLog.Log(Tag + "loaded the new arena(s)");
             }
             catch (Exception e)
             {
-                DebugLog.Log(Tag + "ArenaLoader reload failed: " + e.Message);
+                DebugLog.Log(Tag + "arena reload failed: " + e.Message);
             }
         }
 
-        private static Type arenaLoaderType;
-        private static bool arenaLoaderLooked;
-
-        private static MethodInfo ArenaLoaderMethod(string name, Type[] args)
-        {
-            if (!arenaLoaderLooked)
-            {
-                arenaLoaderLooked = true;
-                foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    Type t = a.GetType("ArenaLoader.ArenaLoaderMod", false);
-                    if (t != null) { arenaLoaderType = t; break; }
-                }
-            }
-            return arenaLoaderType != null ? arenaLoaderType.GetMethod(name, BindingFlags.Static | BindingFlags.Public, null, args, null) : null;
-        }
-
-        private static readonly HashSet<string> BuiltInArenas = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "environment1", "environment2", "environment3", "environment4", "environment5"
-        };
-
-        private static bool ArenaExists(string arena)
-        {
-            if (string.IsNullOrEmpty(arena)) return false;
-            if (BuiltInArenas.Contains(arena)) return true;
-            try
-            {
-                MethodInfo m = ArenaLoaderMethod("HasScene", new[] { typeof(string) });
-                return m != null && (bool)m.Invoke(null, new object[] { arena });
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        private static bool ArenaExists(string arena) => Arenas.HasScene(arena);
 
         // ══════════════════════════════════════════════════════════════════════
         //  Songs
@@ -1148,7 +1109,7 @@ namespace ExScoringMod
             if (string.IsNullOrEmpty(arena)) return null;
             if (!ArenaExists(arena))
             {
-                DebugLog.Log(Tag + "arena " + arena + " isn't available (ArenaLoader missing or the file isn't loaded); keeping the current one");
+                DebugLog.Log(Tag + "arena " + arena + " isn't available (the file isn't loaded); keeping the current one");
                 return null;
             }
             return arena;
@@ -1170,7 +1131,7 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// After ArenaLoader (which says every arena is unlocked): locked custom reward arenas and
+        /// After Arenas (which says every custom arena is unlocked): locked custom reward arenas and
         /// guns read as locked, and while a custom campaign is swapped in, everything else is
         /// answered from the official campaigns (the custom one doesn't contain them).
         /// </summary>
