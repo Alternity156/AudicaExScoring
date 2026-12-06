@@ -29,6 +29,19 @@ namespace ExScoringMod
     ///
     /// If the Arena Loader mod is still installed, all of this stays off (Active false) and
     /// HasScene / LoadAllFoundArenas go to that mod through reflection, as CustomCampaigns did.
+    ///
+    /// Keep Menu While Loading (off by default, every arena switch when on):
+    ///  - PostprocController.DecideState() returns State 5 while EnvironmentLoader.mSwitching is true,
+    ///    which blends the headset's post-processing to black. That result is replaced by the state
+    ///    the game would pick without a switch, so the headset stays lit.
+    ///  - KataConfig.allowMaskFades is 0 around SwitchEnvironment and the switch's Update calls, so the
+    ///    game's own KataUtil.FadeOut / FadeIn (OVRScreenFade, gun lock) don't run either.
+    ///  - Only the arena goes: its lights, ambient, reflections and sky dim to black over DimSeconds,
+    ///    then every renderer of that scene is turned off and the sky cameras clear to black until the
+    ///    switch ends. The one-shot arena change sound at the end is skipped.
+    ///  - A switch asked for while the scene is already loading is held until the current one ends.
+    ///  - Picking an arena in Options no longer calls MelonPrefs.SaveConfig (a ~300 ms freeze, which
+    ///    SteamVR covers with a fade); MelonLoader saves it on quit.
     /// </summary>
     internal static class Arenas
     {
@@ -39,6 +52,7 @@ namespace ExScoringMod
         public static bool RestoreLastArena;
         public static string LastArena;
         public static float BloomAmount;
+        public static bool KeepMenuWhileLoading;
         private static bool configRegistered;
 
         public const string OptionsCategoryId = "opt_arena";
@@ -73,6 +87,30 @@ namespace ExScoringMod
         private static OptionsMenu.Page envPage;
         private static bool addingCustomButtons;
 
+        // ── Keep Menu While Loading ───────────────────────────────────────────
+        private const float DimSeconds = 0.5f;
+        private const float LoadingTimeout = 30f;      // safety: put everything back if the switch never reports done
+        private static string loadedArenaScene;        // arena scene last loaded (OnSceneWasLoaded)
+        private static PropertyInfo maskFadesProp;     // KataConfig.allowMaskFades (bool or int: set through reflection)
+        private static bool maskFadesLooked;
+        private static object savedMaskFades;          // non-null while we hold it at 0
+        private static bool loadingActive;
+        private static bool arenaHidden;
+        private static bool switchHeld;                // a switch asked for during a load, run when it ends
+        private static bool skipSwitchSound;           // inside the switch's Update: skip its first FMOD event
+        private static bool postprocOverrideLogged;
+        private static float loadingSince;
+        private static string dimScene;
+        private static readonly List<Renderer> hiddenRenderers = new List<Renderer>();
+        private static readonly List<Light> dimLights = new List<Light>();
+        private static readonly List<float> dimLightIntensity = new List<float>();
+        private static float savedAmbientIntensity, savedReflectionIntensity, savedSkyExposure = -1f;
+        private static Color savedAmbientLight;
+        private static Material dimSky;
+        private static readonly List<Camera> blackedCameras = new List<Camera>();
+        private static readonly List<CameraClearFlags> savedClearFlags = new List<CameraClearFlags>();
+        private static readonly List<Color> savedBackgrounds = new List<Color>();
+
         public static bool IsBuiltIn(string arena) => !string.IsNullOrEmpty(arena) && BuiltIn.Contains(arena);
 
         // ══════════════════════════════════════════════════════════════════════
@@ -99,7 +137,9 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(RestoreLastArena), true, "Loads the last arena picked in Options when the game starts (campaign arenas aren't remembered)");
             MelonPrefs.RegisterString(Category, nameof(LastArena), "", "Last arena picked in Options");
             MelonPrefs.RegisterFloat(Category, nameof(BloomAmount), 0.5f, "Glow/bloom on custom arenas [0,3,0.1,0.5]");
+            MelonPrefs.RegisterBool(Category, nameof(KeepMenuWhileLoading), false, "Keeps the menu, avatar and guns showing while an arena loads; only the arena fades out and stays hidden (no headset fade to black)");
             RestoreLastArena = MelonPrefs.GetBool(Category, nameof(RestoreLastArena));
+            KeepMenuWhileLoading = MelonPrefs.GetBool(Category, nameof(KeepMenuWhileLoading));
             LastArena = MelonPrefs.GetString(Category, nameof(LastArena)) ?? "";
             BloomAmount = Mathf.Clamp(MelonPrefs.GetFloat(Category, nameof(BloomAmount)), 0f, 3f);
         }
@@ -111,6 +151,13 @@ namespace ExScoringMod
             MelonPrefs.SaveConfig();
         }
 
+        public static void UpdateKeepMenuWhileLoading(bool value)
+        {
+            KeepMenuWhileLoading = value;
+            MelonPrefs.SetBool(Category, nameof(KeepMenuWhileLoading), value);
+            MelonPrefs.SaveConfig();
+        }
+
         public static void UpdateBloomAmount(float value)
         {
             BloomAmount = Mathf.Clamp(value, 0f, 3f);
@@ -119,12 +166,16 @@ namespace ExScoringMod
             if (!IsBuiltIn(CurrentArena())) ArenaVisuals.TweakBloom(BloomAmount);
         }
 
-        private static void SaveLastArena(string arena)
+        /// <summary>
+        /// saveNow false (arena picked in Options): memory only, MelonLoader writes it when the game quits.
+        /// MelonPrefs.SaveConfig freezes the game ~300 ms, which SteamVR covers with a headset fade to black.
+        /// </summary>
+        private static void SaveLastArena(string arena, bool saveNow = true)
         {
             if (string.IsNullOrEmpty(arena) || arena == LastArena) return;
             LastArena = arena;
             MelonPrefs.SetString(Category, nameof(LastArena), arena);
-            MelonPrefs.SaveConfig();
+            if (saveNow) MelonPrefs.SaveConfig();
         }
 
         private static void CheckExternalLoader()
@@ -383,6 +434,7 @@ namespace ExScoringMod
         /// <summary>From Main.OnUpdate: the queued arena switch, once the title screen / main menu is up and idle.</summary>
         public static void Tick()
         {
+            TickLoading();
             if (!Active || pendingRestore == null) return;
             try
             {
@@ -483,8 +535,37 @@ namespace ExScoringMod
         [HarmonyPatch(typeof(EnvironmentLoader), "SwitchEnvironment")]
         private static class SwitchEnvironmentPatch
         {
-            private static void Postfix(EnvironmentLoader __instance)
+            /// <summary>
+            /// Option on: no game fade (allowMaskFades 0 for this call). A switch asked for while the arena
+            /// scene is already loading is held: SceneLoader would unload the scene that's still coming in.
+            /// It runs when the current switch ends.
+            /// </summary>
+            private static bool Prefix(EnvironmentLoader __instance, out bool __state)
             {
+                __state = false;
+                if (!KeepMenuWhileLoading || __instance == null) return true;
+                try
+                {
+                    SceneLoader sl = SceneLoader.I;
+                    if (__instance.mSwitching && sl != null && sl.mNewEnvironmentLoading)
+                    {
+                        switchHeld = true;
+                        __state = true;
+                        DebugLog.Log(Tag + "arena switch asked for during a load, held until it's done");
+                        return false;
+                    }
+                }
+                catch { }
+                SuppressMaskFades();
+                return true;
+            }
+
+            private static void Postfix(EnvironmentLoader __instance, bool __state)
+            {
+                RestoreMaskFades();
+                if (__state) return; // held, nothing ran
+                if (KeepMenuWhileLoading && __instance != null) BeginLoading(__instance);
+
                 if (!Active || __instance == null) return;
                 try
                 {
@@ -493,14 +574,368 @@ namespace ExScoringMod
                     if (string.IsNullOrEmpty(arena)) return;
                     pendingRestore = null; // the player's own pick wins over a restore still queued
                     if (arena == LastArena) return;
-                    SaveLastArena(arena);
-                    DebugLog.Log(Tag + "arena picked in Options, remembered: " + arena);
+                    SaveLastArena(arena, false);
+                    DebugLog.Log(Tag + "arena picked in Options, remembered: " + arena + " (saved when the game quits)");
                 }
                 catch (Exception e)
                 {
                     DebugLog.Log(Tag + "remembering the arena failed: " + e.Message);
                 }
             }
+        }
+
+        // ══════════════════════════════════════════════════════════════════════
+        //  Keep Menu While Loading
+        // ══════════════════════════════════════════════════════════════════════
+
+        /// <summary>KataConfig.allowMaskFades through reflection: the native compares it to 1, so it's a bool or an int.</summary>
+        private static PropertyInfo MaskFadesProp()
+        {
+            if (!maskFadesLooked)
+            {
+                maskFadesLooked = true;
+                maskFadesProp = typeof(KataConfig).GetProperty("allowMaskFades", BindingFlags.Instance | BindingFlags.Public);
+                if (maskFadesProp == null) DebugLog.Log(Tag + "KataConfig.allowMaskFades not found, the game's fade stays on");
+            }
+            return maskFadesProp;
+        }
+
+        /// <summary>allowMaskFades to 0 for one native call: no KataUtil.FadeOut / FadeIn (headset fade, gun lock).</summary>
+        private static void SuppressMaskFades()
+        {
+            if (savedMaskFades != null) return;
+            try
+            {
+                KataConfig cfg = KataConfig.I;
+                PropertyInfo prop = MaskFadesProp();
+                if (cfg == null || prop == null) return;
+                savedMaskFades = prop.GetValue(cfg, null);
+                prop.SetValue(cfg, Convert.ChangeType(0, prop.PropertyType), null);
+            }
+            catch (Exception e)
+            {
+                savedMaskFades = null;
+                DebugLog.Log(Tag + "turning the arena switch fade off failed: " + e.Message);
+            }
+        }
+
+        private static void RestoreMaskFades()
+        {
+            if (savedMaskFades == null) return;
+            object value = savedMaskFades;
+            savedMaskFades = null;
+            try
+            {
+                KataConfig cfg = KataConfig.I;
+                PropertyInfo prop = MaskFadesProp();
+                if (cfg != null && prop != null) prop.SetValue(cfg, value, null);
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "putting allowMaskFades back failed: " + e.Message);
+            }
+        }
+
+        /// <summary>True once a native FadeOut has blacked the headset out (InGameUI.isScreenBlackFade).</summary>
+        private static bool ScreenIsBlack()
+        {
+            try { return InGameUI.isScreenBlackFade; }
+            catch { return false; }
+        }
+
+        private static bool InScene(GameObject go, string sceneName)
+        {
+            if (go == null) return false;
+            UnityEngine.SceneManagement.Scene scene = go.scene;
+            return scene.IsValid() && scene.name == sceneName;
+        }
+
+        /// <summary>After SwitchEnvironment started a switch: start dimming the arena that's loaded.</summary>
+        private static void BeginLoading(EnvironmentLoader loader)
+        {
+            try
+            {
+                if (!loader.mSwitching) return;
+                string next = loader.mNewEnvironment;
+                if (loadingActive)
+                {
+                    // Picked again during the countdown: native restarts it, the old arena is already dimming / hidden.
+                    DebugLog.Log(Tag + "arena switch retargeted to " + next);
+                    return;
+                }
+
+                string old = loadedArenaScene;
+                loadingActive = true;
+                arenaHidden = false;
+                postprocOverrideLogged = false;
+                loadingSince = Time.unscaledTime;
+                dimScene = !string.IsNullOrEmpty(old) && old != next ? old : null;
+                if (dimScene != null) CollectDim(dimScene);
+
+                DebugLog.Log(Tag + "keeping the menu while loading: " + (old ?? "?") + " -> " + next +
+                             (dimScene != null ? " (dimming " + dimLights.Count + " lights)" : " (same or unknown arena, nothing to hide)"));
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "starting the arena dim failed: " + e.Message);
+            }
+        }
+
+        private static void CollectDim(string sceneName)
+        {
+            dimLights.Clear();
+            dimLightIntensity.Clear();
+            foreach (Light l in UnityEngine.Object.FindObjectsOfType<Light>())
+            {
+                try
+                {
+                    if (l == null || !l.enabled || !InScene(l.gameObject, sceneName)) continue;
+                    dimLights.Add(l);
+                    dimLightIntensity.Add(l.intensity);
+                }
+                catch { }
+            }
+
+            savedAmbientIntensity = RenderSettings.ambientIntensity;
+            savedAmbientLight = RenderSettings.ambientLight;
+            savedReflectionIntensity = RenderSettings.reflectionIntensity;
+            savedSkyExposure = -1f;
+            dimSky = RenderSettings.skybox;
+            if (dimSky != null && dimSky.HasProperty("_Exposure")) savedSkyExposure = dimSky.GetFloat("_Exposure");
+        }
+
+        /// <summary>f = 1: the saved values, f = 0: black.</summary>
+        private static void ApplyDim(float f)
+        {
+            for (int i = 0; i < dimLights.Count; i++)
+            {
+                try { if (dimLights[i] != null) dimLights[i].intensity = dimLightIntensity[i] * f; }
+                catch { } // destroyed
+            }
+            try
+            {
+                RenderSettings.ambientIntensity = savedAmbientIntensity * f;
+                Color a = savedAmbientLight;
+                RenderSettings.ambientLight = new Color(a.r * f, a.g * f, a.b * f, a.a);
+                RenderSettings.reflectionIntensity = savedReflectionIntensity * f;
+                if (dimSky != null && savedSkyExposure >= 0f) dimSky.SetFloat("_Exposure", savedSkyExposure * f);
+            }
+            catch { }
+        }
+
+        /// <summary>End of the dim: arena renderers off, cameras to black, lighting values back (nothing of the arena shows anymore).</summary>
+        private static void HideArena()
+        {
+            try
+            {
+                foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                {
+                    try
+                    {
+                        if (r == null || !r.enabled || !InScene(r.gameObject, dimScene)) continue;
+                        r.enabled = false;
+                        hiddenRenderers.Add(r);
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "hiding the arena failed: " + e.Message);
+            }
+
+            BlackenCameras();
+            ApplyDim(1f);
+            arenaHidden = true;
+            DebugLog.Log(Tag + "arena hidden: " + hiddenRenderers.Count + " renderers, " + blackedCameras.Count + " cameras cleared to black");
+        }
+
+        /// <summary>Every enabled camera that draws the sky (headset CenterEyeAnchor, spectator) clears to black instead.</summary>
+        private static void BlackenCameras()
+        {
+            try
+            {
+                foreach (Camera cam in UnityEngine.Object.FindObjectsOfType<Camera>())
+                {
+                    if (cam == null || !cam.enabled || cam.clearFlags != CameraClearFlags.Skybox) continue;
+                    blackedCameras.Add(cam);
+                    savedClearFlags.Add(cam.clearFlags);
+                    savedBackgrounds.Add(cam.backgroundColor);
+                    cam.clearFlags = CameraClearFlags.SolidColor;
+                    cam.backgroundColor = Color.black;
+                }
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log(Tag + "clearing the cameras to black failed: " + e.Message);
+            }
+        }
+
+        /// <summary>Puts everything back. Hidden renderers still alive (their scene wasn't unloaded) show again. Runs a held switch.</summary>
+        private static void EndLoading(string why)
+        {
+            if (!loadingActive) return;
+            loadingActive = false;
+
+            if (!arenaHidden && dimScene != null) ApplyDim(1f); // ended during the dim
+
+            int restored = 0;
+            foreach (Renderer r in hiddenRenderers)
+            {
+                try
+                {
+                    if (r == null || r.gameObject == null) continue;
+                    r.enabled = true;
+                    restored++;
+                }
+                catch { } // destroyed with the old arena
+            }
+            hiddenRenderers.Clear();
+
+            for (int i = 0; i < blackedCameras.Count; i++)
+            {
+                try
+                {
+                    Camera cam = blackedCameras[i];
+                    if (cam == null) continue;
+                    cam.clearFlags = savedClearFlags[i];
+                    cam.backgroundColor = savedBackgrounds[i];
+                }
+                catch { }
+            }
+            blackedCameras.Clear();
+            savedClearFlags.Clear();
+            savedBackgrounds.Clear();
+            dimLights.Clear();
+            dimLightIntensity.Clear();
+            dimSky = null;
+            dimScene = null;
+            arenaHidden = false;
+
+            DebugLog.Log(Tag + "arena switch done (" + why + "), view restored" + (restored > 0 ? ", " + restored + " old renderers shown again" : ""));
+
+            if (switchHeld)
+            {
+                switchHeld = false;
+                try
+                {
+                    EnvironmentLoader loader = EnvironmentLoader.I;
+                    string want = CurrentArena();
+                    if (loader != null && !string.IsNullOrEmpty(want) && want != loadedArenaScene)
+                    {
+                        DebugLog.Log(Tag + "running the held arena switch to " + want);
+                        loader.SwitchEnvironment();
+                    }
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log(Tag + "running the held arena switch failed: " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>From Tick, every frame: the dim, then the hide; safety restore.</summary>
+        private static void TickLoading()
+        {
+            RestoreMaskFades(); // only held inside one native call; never between frames
+            skipSwitchSound = false;
+
+            if (!loadingActive) return;
+            if (!KeepMenuWhileLoading) { EndLoading("option turned off"); return; }
+            float t = Time.unscaledTime - loadingSince;
+            if (t > LoadingTimeout) { EndLoading("timed out"); return; }
+
+            if (arenaHidden || dimScene == null) return;
+            if (t >= DimSeconds) HideArena();
+            else ApplyDim(1f - t / DimSeconds);
+        }
+
+        /// <summary>
+        /// While switching: no fade-in at the end (there was no fade-out) unless the screen really is black,
+        /// and the one-shot arena change sound is skipped. The switch ends when mSwitching goes false.
+        /// </summary>
+        [HarmonyPatch(typeof(EnvironmentLoader), "Update")]
+        private static class EnvironmentLoaderUpdatePatch
+        {
+            private static void Prefix(EnvironmentLoader __instance, out bool __state)
+            {
+                __state = __instance != null && __instance.mSwitching;
+                if (!__state || !KeepMenuWhileLoading) return;
+                if (!ScreenIsBlack()) SuppressMaskFades();
+                skipSwitchSound = true;
+            }
+
+            private static void Postfix(EnvironmentLoader __instance, bool __state)
+            {
+                RestoreMaskFades();
+                skipSwitchSound = false;
+                try
+                {
+                    if (__state && __instance != null && !__instance.mSwitching) EndLoading("loaded " + __instance.mNewEnvironment);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log(Tag + "ending the arena switch failed: " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The Update that ends a switch plays the arena change sound first, then restarts the ambient loop
+        /// and the menu music. Only that first sound is skipped.
+        /// </summary>
+        [HarmonyPatch(typeof(KataUtil), "PlayFMODEvent", new Type[] { typeof(string), typeof(Hmx.Audio.UAudioEmitterCom) })]
+        private static class SwitchSoundPatch
+        {
+            private static bool Prefix(string eventName)
+            {
+                if (!skipSwitchSound) return true;
+                skipSwitchSound = false;
+                DebugLog.Log(Tag + "arena change sound skipped: " + eventName);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// PostprocController.DecideState() returns State 5 while EnvironmentLoader.mSwitching is true, and the
+        /// headset's post-processing blends to black for it (the spectator camera isn't driven by it).
+        /// With the option on, the switch is ignored: the state is what it would be without one.
+        /// </summary>
+        [HarmonyPatch(typeof(PostprocController), "DecideState")]
+        private static class PostprocDecideStatePatch
+        {
+            private static void Postfix(ref PostprocController.State __result)
+            {
+                if ((int)__result != 5 || !KeepMenuWhileLoading) return;
+                try
+                {
+                    int state = StateWithoutSwitch();
+                    __result = (PostprocController.State)state;
+                    if (!postprocOverrideLogged)
+                    {
+                        postprocOverrideLogged = true;
+                        DebugLog.Log(Tag + "headset post-processing kept out of its switching state (5 -> " + state + " " + __result + ")");
+                    }
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log(Tag + "PostprocController override failed: " + e.Message);
+                }
+            }
+        }
+
+        /// <summary>Native DecideState minus the mSwitching branch (mQuitting already returned 7 before it).</summary>
+        private static int StateWithoutSwitch()
+        {
+            SceneLoader sl = SceneLoader.I;
+            if (sl == null || !sl.InGameplay()) return 0;
+            ScoreKeeper sk = ScoreKeeper.I;
+            if (sk == null) return 0;
+            if (sk.mHealth < 0.5f) return 4;
+            int multiplier = sk.mMultiplier;
+            if (sk.mOverdriveActive) multiplier *= 2;
+            if (multiplier == 4) return 3;
+            return sk.mStreak > 9 ? 2 : 1;
         }
 
         /// <summary>Custom arenas are always unlocked (Arena Loader did the same). CustomCampaigns' later postfix (Priority.Last) locks unearned reward arenas.</summary>
@@ -521,6 +956,7 @@ namespace ExScoringMod
         /// <summary>From Main.OnSceneWasLoaded. Custom arena scenes come from bundles (build index -1).</summary>
         public static void OnSceneWasLoaded(int buildIndex, string sceneName)
         {
+            if (IsBuiltIn(sceneName) || IsCustomArena(sceneName)) loadedArenaScene = sceneName;
             if (!Active) return;
             try
             {
@@ -581,6 +1017,11 @@ namespace ExScoringMod
                 },
                 "Loads new .arena files from Audica\\Mods\\Arenas. They show up in Customize the next time it opens.");
             OptionsMenuClone.AddRow(restoreToggle, reloadArenas);
+
+            OptionsMenuClone.AddRow(OptionsMenuClone.CreateToggle(0, "Keep Menu While Loading",
+                () => KeepMenuWhileLoading,
+                v => UpdateKeepMenuWhileLoading(v),
+                "When the arena changes, only the arena fades out (0.5 s) and stays hidden while the new one loads, without the change sound. The menu, your avatar and your guns stay up instead of the whole view fading to black."));
 
             OptionsMenuClone.AddRow(OptionsMenuClone.CreateWideSlider("Bloom",
                 () => BloomAmount,
