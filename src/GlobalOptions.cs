@@ -881,6 +881,8 @@ namespace ExScoringMod
 
             new OptionsCategory(ExScoring.ScoreOverlay.CategoryId, "Score Overlay", ExScoring.ScoreOverlay.BuildPage),
 
+            new OptionsCategory(GraphicsOptions.CategoryId, "Graphics", GraphicsOptions.BuildPage),
+
             new OptionsCategory("opt_data", "Data", () =>
             {
                 OptionsMenuFunctions.GetEnableRunDataSaving();

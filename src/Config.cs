@@ -323,6 +323,7 @@ namespace ExScoringMod
             ColorSettings.Register(); // judgement / song-list colours (hidden prefs)
             SpectatorCamera.Register(); // Options > Spectator Camera (hidden prefs)
             ExScoring.ScoreOverlay.Register(); // Options > Score Overlay (hidden prefs)
+            GraphicsOptions.Register(); // Options > Graphics (hidden prefs, ex SteamFrame mod)
 
             OnModSettingsApplied();
         }
@@ -332,6 +333,7 @@ namespace ExScoringMod
             ColorSettings.Load();
             SpectatorCamera.Load();
             ExScoring.ScoreOverlay.Load();
+            GraphicsOptions.Load();
 
             AudicaType = MelonPrefs.GetBool(Category, nameof(AudicaType));
             ExType = MelonPrefs.GetBool(Category, nameof(ExType));

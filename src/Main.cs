@@ -538,6 +538,7 @@ namespace ExScoringMod
         public override void OnSceneWasLoaded(int buildIndex, string sceneName)
         {
             Arenas.OnSceneWasLoaded(buildIndex, sceneName); // custom arena shaders, lights, bloom
+            GraphicsOptions.OnSceneWasLoaded(); // re-apply Options > Graphics to the new scene
         }
 
         public static void StartWatching()
