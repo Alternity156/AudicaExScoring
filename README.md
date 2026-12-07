@@ -19,6 +19,8 @@ AutoRecenterDisabler
 FollowCamera
 CustomCampaigns
 ScoreOverlay
+GunExtras
+SteamFrame
 ```
 
 Functionality of these mods has been added as options.
@@ -100,5 +102,13 @@ This mod uses code or concepts from other mods and software such as:
 
 [ScoreOverlay](https://github.com/octoberU/ScoreOverlay) (Full mod support)
 
+[GunExtras](https://github.com/MeepsKitten/Audica-Gun-Extras) (Full mod support)
+
+[SongDataLoader](https://github.com/MeepsKitten/Audica-SongDataLoader) (Album art loading)
+
+[SteamFrame](https://github.com/Alternity156/SteamFrame) (Full mod support, integrated as "Graphics Options")
+
+[ModSettings](https://github.com/Alternity156/SteamFrame) (Full mod support)
+ 
 ## AI Disclosure
 AI was used in the making of this mod.
