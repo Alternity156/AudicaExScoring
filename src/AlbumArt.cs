@@ -1,13 +1,29 @@
 ﻿using MelonLoader;
+using Newtonsoft.Json.Linq;
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using UnhollowerBaseLib;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace ExScoringMod
 {
+    /// <summary>
+    /// Album art on the launch panel, read straight out of the selected song's .audica.
+    ///
+    /// Same rules SongDataLoader used: song.desc's "albumArt" names an entry in the zip; no
+    /// "albumArt" (or nothing matching it) = no art. Differences: only the selected song is read
+    /// (not the whole library up front), the zip is read on a background thread, and the name
+    /// match ignores case. Raw image bytes are kept for the last few songs; songs found to have
+    /// no art are remembered so they aren't reopened. Both are keyed by file path + size +
+    /// last write time, so a replaced file is read again.
+    /// </summary>
     internal static class AlbumArt
     {
         // ── Layout tweaks ────────────────────────────────────────────────
@@ -21,11 +37,49 @@ namespace ExScoringMod
         private static readonly Vector2 ArtRectSize = new Vector2(512f, 512f);
         // ────────────────────────────────────────────────────────────────
 
+        private const string Tag = "[AlbumArt]";
+
+        // How many songs' raw image bytes to keep in memory.
+        private const int MaxCachedArt = 20;
+
+        // Images bigger than this are ignored (a cover is normally well under 1 MB).
+        private const long MaxArtBytes = 16L * 1024 * 1024;
+
         private static GameObject canvasObject;
         private static RawImage rawImage;
         private static Texture2D currentTexture;
         private static Texture2D defaultTexture;
         private static string lastArtSongId = null;
+
+        // Bumped on every new selection (and on teardown); a finished read only shows its
+        // result if its id is still the current one.
+        private static int requestCounter = 0;
+
+        private sealed class CachedArt
+        {
+            public string Stamp;
+            public byte[] Data;
+        }
+
+        // zip path → art bytes (most recently used at the end of artOrder).
+        private static readonly Dictionary<string, CachedArt> artCache = new Dictionary<string, CachedArt>(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<string> artOrder = new LinkedList<string>();
+
+        // zip path → stamp of a file known to have no (usable) art.
+        private static readonly Dictionary<string, string> noArt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class Request
+        {
+            public int Id;
+            public string SongId;
+            public string ZipPath;
+            public string Stamp;
+
+            // Written by the worker, read on the main thread after Done.
+            public byte[] Data;
+            public string Note;
+            public volatile bool Done;
+        }
 
         // Zlib-compressed raw RGBA pixel data (128x128, bottom-up), base64 encoded
         private static readonly string DefaultArtBase64 =
@@ -652,49 +706,83 @@ namespace ExScoringMod
             rawImage.texture = defaultTexture;
             canvasObject.SetActive(defaultTexture != null);
 
-            DebugLog.Log("[AlbumArt] Canvas created");
+            DebugLog.Log($"{Tag} Canvas created");
         }
 
         /// <summary>
-        /// Loads album art for the given song ID from SongDataLoader and
-        /// displays it. Falls back to the default Audica art if none is available.
+        /// Shows the album art of the given song, read from its .audica. Shows the default
+        /// Audica art while the file is being read and when the song has none.
         /// Call from UpdateLaunchPanelInfo() every time the selected song changes.
         /// </summary>
-        internal static void UpdateAlbumArt(string songID)
+        internal static void UpdateAlbumArt(SongList.SongData song)
         {
             if (canvasObject == null || rawImage == null)
             {
-                DebugLog.Log("[AlbumArt] UpdateAlbumArt called but canvas not ready");
+                DebugLog.Log($"{Tag} UpdateAlbumArt called but canvas not ready");
                 return;
             }
 
-            if (songID == lastArtSongId) return;
-            lastArtSongId = songID;
-
-            // Clean up the previous song texture (but not the default).
-            DestroyCurrentTexture();
-
-            byte[] artData = GetAlbumArtData(songID);
-
-            if (artData != null && artData.Length > 0)
+            if (song == null)
             {
-                Texture2D tex = new Texture2D(2, 2);
-                if (UnityEngine.ImageConversion.LoadImage(tex, artData))
-                {
-                    currentTexture = tex;
-                    rawImage.texture = currentTexture;
-                    canvasObject.SetActive(true);
-                    DebugLog.Log($"[AlbumArt] Displaying album art for '{songID}'");
-                    return;
-                }
-
-                DebugLog.Log($"[AlbumArt] Failed to decode image data for '{songID}', using default");
-                GameObject.Destroy(tex);
+                lastArtSongId = null;
+                requestCounter++;
+                ShowDefault();
+                return;
             }
 
-            // No art or decode failed — show default
-            rawImage.texture = defaultTexture;
-            canvasObject.SetActive(defaultTexture != null);
+            string songID = song.songID;
+            if (songID == lastArtSongId) return;
+            lastArtSongId = songID;
+            int id = ++requestCounter;
+
+            string zip = ResolveZip(song);
+            if (zip == null)
+            {
+                DebugLog.Log($"{Tag} {songID}: no .audica found (foundPath '{song.foundPath}', zipPath '{song.zipPath}'), using default");
+                ShowDefault();
+                return;
+            }
+
+            string stamp = Stamp(zip);
+            if (stamp == null)
+            {
+                ShowDefault();
+                return;
+            }
+
+            // Known to have no art: nothing to read.
+            string noArtStamp;
+            if (noArt.TryGetValue(zip, out noArtStamp) && noArtStamp == stamp)
+            {
+                ShowDefault();
+                return;
+            }
+
+            // Bytes already in memory: decode now, no flash of the default art.
+            CachedArt cached;
+            if (artCache.TryGetValue(zip, out cached))
+            {
+                if (cached.Stamp == stamp)
+                {
+                    Touch(zip);
+                    ShowArt(songID, zip, stamp, cached.Data);
+                    return;
+                }
+                RemoveCached(zip);
+            }
+
+            // Read in the background; default art until it's there.
+            ShowDefault();
+            var req = new Request { Id = id, SongId = songID, ZipPath = zip, Stamp = stamp };
+            try
+            {
+                ThreadPool.QueueUserWorkItem(_ => ReadArt(req));
+                MelonCoroutines.Start(WaitForArt(req));
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log($"{Tag} {songID}: could not start the read: {e.Message}");
+            }
         }
 
         /// <summary>
@@ -703,6 +791,7 @@ namespace ExScoringMod
         /// </summary>
         internal static void DestroyAlbumArtCanvas()
         {
+            requestCounter++; // drop any read still in flight
             DestroyCurrentTexture();
 
             if (defaultTexture != null)
@@ -721,29 +810,266 @@ namespace ExScoringMod
             lastArtSongId = null;
         }
 
-        // ── Helpers ──────────────────────────────────────────────────────
+        // ── Display (main thread) ────────────────────────────────────────
 
-        private static byte[] GetAlbumArtData(string songID)
+        private static IEnumerator WaitForArt(Request req)
         {
+            while (!req.Done)
+                yield return null;
+
+            if (req.Note != null)
+                DebugLog.Log($"{Tag} {req.SongId}: {req.Note}");
+
+            if (req.Data == null)
+            {
+                noArt[req.ZipPath] = req.Stamp;
+                yield break;
+            }
+
+            Store(req.ZipPath, req.Stamp, req.Data);
+
+            // Selection moved on (or the canvas went away) while reading: keep the bytes, show nothing.
+            if (req.Id != requestCounter || canvasObject == null || rawImage == null)
+                yield break;
+
+            ShowArt(req.SongId, req.ZipPath, req.Stamp, req.Data);
+        }
+
+        private static void ShowArt(string songID, string zip, string stamp, byte[] data)
+        {
+            DestroyCurrentTexture();
+
+            Texture2D tex = new Texture2D(2, 2);
+            bool ok = false;
             try
             {
-                var allData = AudicaModding.SongDataLoader.AllSongData;
-
-                if (allData == null || !allData.ContainsKey(songID))
-                    return null;
-
-                var songData = allData[songID];
-                if (songData == null)
-                    return null;
-
-                return songData.albumArtData;
+                ok = UnityEngine.ImageConversion.LoadImage(tex, data);
             }
             catch (Exception e)
             {
-                DebugLog.Log($"[AlbumArt] Error reading SongDataLoader data: {e.Message}");
+                DebugLog.Log($"{Tag} {songID}: decode threw: {e.Message}");
+            }
+
+            if (ok)
+            {
+                tex.name = "AlbumArt_" + songID;
+                currentTexture = tex;
+                rawImage.texture = currentTexture;
+                canvasObject.SetActive(true);
+                DebugLog.Log($"{Tag} Displaying album art for '{songID}' ({tex.width}x{tex.height})");
+                return;
+            }
+
+            DebugLog.Log($"{Tag} {songID}: image data could not be decoded, using default");
+            GameObject.Destroy(tex);
+            RemoveCached(zip);
+            noArt[zip] = stamp;
+            ShowDefault();
+        }
+
+        private static void ShowDefault()
+        {
+            DestroyCurrentTexture();
+            if (rawImage == null || canvasObject == null) return;
+            rawImage.texture = defaultTexture;
+            canvasObject.SetActive(defaultTexture != null);
+        }
+
+        // ── Reading (background thread: no Unity / Il2Cpp calls) ─────────
+
+        private static void ReadArt(Request req)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(req.ZipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+                {
+                    ZipReader zip = new ZipReader(fs);
+
+                    ZipReader.Entry descEntry = zip.Find("song.desc");
+                    if (descEntry == null)
+                    {
+                        req.Note = "no song.desc in the .audica, using default";
+                        return;
+                    }
+
+                    string desc;
+                    using (Stream s = zip.Open(descEntry))
+                    using (StreamReader reader = new StreamReader(s, Encoding.UTF8))
+                        desc = reader.ReadToEnd();
+
+                    string artName = ReadAlbumArtName(desc);
+                    if (string.IsNullOrEmpty(artName))
+                        return; // no art set: the usual case, not worth a log line
+
+                    ZipReader.Entry artEntry = zip.Find(artName);
+                    if (artEntry == null)
+                    {
+                        req.Note = $"song.desc names '{artName}' but it isn't in the .audica, using default";
+                        return;
+                    }
+
+                    if (artEntry.UncompressedSize > MaxArtBytes)
+                    {
+                        req.Note = $"'{artName}' is {artEntry.UncompressedSize} bytes, too big, using default";
+                        return;
+                    }
+
+                    using (Stream s = zip.Open(artEntry))
+                    using (MemoryStream ms = new MemoryStream(artEntry.UncompressedSize > 0 ? (int)artEntry.UncompressedSize : 65536))
+                    {
+                        s.CopyTo(ms);
+                        if (ms.Length > 0)
+                            req.Data = ms.ToArray();
+                        else
+                            req.Note = $"'{artName}' is empty, using default";
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                req.Data = null;
+                req.Note = $"could not read art from '{req.ZipPath}': {e.Message}";
+            }
+            finally
+            {
+                req.Done = true;
+            }
+        }
+
+        private static readonly Regex AlbumArtRegex =
+            new Regex("\"albumArt\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"", RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// song.desc's "albumArt". Parsed as JSON; if the file isn't valid JSON (some hand-edited
+        /// ones aren't), falls back to picking the value out with a regex.
+        /// </summary>
+        private static string ReadAlbumArtName(string desc)
+        {
+            if (string.IsNullOrEmpty(desc)) return null;
+
+            try
+            {
+                JObject json = JObject.Parse(desc);
+                JToken token = json["albumArt"];
+                if (token != null && token.Type == JTokenType.String)
+                    return ((string)token)?.Trim();
+                if (token != null)
+                    return null;
+            }
+            catch
+            {
+                // fall through to the regex
+            }
+
+            Match m = AlbumArtRegex.Match(desc);
+            if (!m.Success) return null;
+            return Regex.Unescape(m.Groups[1].Value).Trim();
+        }
+
+        // ── Finding the file (main thread) ───────────────────────────────
+
+        /// <summary>Same lookup as SongLoudness, plus zipPath as a last resort.</summary>
+        private static string ResolveZip(SongList.SongData s)
+        {
+            var candidates = new List<string>();
+
+            try
+            {
+                candidates.Add(s.foundPath);
+
+                string mogg = s.moggSong;
+                int pct = string.IsNullOrEmpty(mogg) ? -1 : mogg.IndexOf('%');
+                if (pct > 0)
+                {
+                    string relZip = mogg.Substring(0, pct);
+                    candidates.Add(relZip);
+                    candidates.Add(Path.Combine(Application.dataPath, relZip));
+                }
+
+                string zipPath = s.zipPath;
+                if (!string.IsNullOrEmpty(zipPath))
+                {
+                    candidates.Add(zipPath);
+                    candidates.Add(Path.Combine(Application.dataPath, zipPath));
+                }
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log($"{Tag} {s.songID}: reading song paths threw: {e.Message}");
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string c = candidates[i];
+                try
+                {
+                    if (!string.IsNullOrEmpty(c) && c.EndsWith(".audica", StringComparison.OrdinalIgnoreCase) && File.Exists(c))
+                        return c;
+                }
+                catch
+                {
+                    // bad characters in a candidate path: try the next one
+                }
+            }
+            return null;
+        }
+
+        private static string Stamp(string path)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                return fi.Length + ":" + fi.LastWriteTimeUtc.Ticks;
+            }
+            catch
+            {
                 return null;
             }
         }
+
+        // ── Byte cache (main thread) ─────────────────────────────────────
+
+        private static void Store(string zip, string stamp, byte[] data)
+        {
+            noArt.Remove(zip);
+            if (artCache.ContainsKey(zip))
+                RemoveCached(zip);
+
+            artCache[zip] = new CachedArt { Stamp = stamp, Data = data };
+            artOrder.AddLast(zip);
+
+            while (artOrder.Count > MaxCachedArt)
+            {
+                string oldest = artOrder.First.Value;
+                artOrder.RemoveFirst();
+                artCache.Remove(oldest);
+            }
+        }
+
+        private static void Touch(string zip)
+        {
+            LinkedListNode<string> node = FindNode(zip);
+            if (node == null) return;
+            artOrder.Remove(node);
+            artOrder.AddLast(node);
+        }
+
+        private static void RemoveCached(string zip)
+        {
+            artCache.Remove(zip);
+            LinkedListNode<string> node = FindNode(zip);
+            if (node != null) artOrder.Remove(node);
+        }
+
+        private static LinkedListNode<string> FindNode(string zip)
+        {
+            for (LinkedListNode<string> n = artOrder.First; n != null; n = n.Next)
+                if (string.Equals(n.Value, zip, StringComparison.OrdinalIgnoreCase))
+                    return n;
+            return null;
+        }
+
+        // ── Default art ──────────────────────────────────────────────────
 
         private static Texture2D LoadDefaultTexture()
         {
@@ -775,7 +1101,7 @@ namespace ExScoringMod
             }
             catch (Exception e)
             {
-                DebugLog.Log($"[AlbumArt] Failed to load default texture: {e.Message}");
+                DebugLog.Log($"{Tag} Failed to load default texture: {e.Message}");
                 return null;
             }
         }
@@ -802,6 +1128,154 @@ namespace ExScoringMod
 
             if (rawImage != null && rawImage.texture != defaultTexture)
                 rawImage.texture = null;
+        }
+
+        // ── Minimal zip reader (central directory, stored / deflate, no zip64) ──
+        // Own copy of SongLoudness's, plus the uncompressed size. Only used on the worker thread.
+
+        private sealed class ZipReader
+        {
+            public sealed class Entry
+            {
+                public string Name;
+                public int Method;
+                public long CompressedSize;
+                public long UncompressedSize;
+                public long LocalHeaderOffset;
+            }
+
+            private readonly Stream stream;
+            private readonly List<Entry> entries = new List<Entry>();
+
+            public ZipReader(Stream s)
+            {
+                stream = s;
+                long length = s.Length;
+                int tail = (int)Math.Min(length, 65536 + 22);
+                byte[] buf = new byte[tail];
+                s.Seek(length - tail, SeekOrigin.Begin);
+                ReadFully(s, buf, tail);
+
+                int eocd = -1;
+                for (int i = tail - 22; i >= 0; i--)
+                {
+                    if (buf[i] == 0x50 && buf[i + 1] == 0x4b && buf[i + 2] == 0x05 && buf[i + 3] == 0x06)
+                    {
+                        eocd = i;
+                        break;
+                    }
+                }
+                if (eocd < 0) throw new Exception("not a zip (no end of central directory)");
+
+                int count = BitConverter.ToUInt16(buf, eocd + 10);
+                long cdOffset = BitConverter.ToUInt32(buf, eocd + 16);
+                long cdSize = BitConverter.ToUInt32(buf, eocd + 12);
+                if (cdOffset == 0xFFFFFFFF) throw new Exception("zip64 not supported");
+
+                byte[] cd = new byte[cdSize];
+                s.Seek(cdOffset, SeekOrigin.Begin);
+                ReadFully(s, cd, (int)cdSize);
+
+                int p = 0;
+                for (int i = 0; i < count && p + 46 <= cd.Length; i++)
+                {
+                    if (BitConverter.ToUInt32(cd, p) != 0x02014b50) throw new Exception("bad central directory");
+                    int method = BitConverter.ToUInt16(cd, p + 10);
+                    long compSize = BitConverter.ToUInt32(cd, p + 20);
+                    long uncompSize = BitConverter.ToUInt32(cd, p + 24);
+                    int nameLen = BitConverter.ToUInt16(cd, p + 28);
+                    int extraLen = BitConverter.ToUInt16(cd, p + 30);
+                    int commentLen = BitConverter.ToUInt16(cd, p + 32);
+                    long localOffset = BitConverter.ToUInt32(cd, p + 42);
+                    string name = Encoding.UTF8.GetString(cd, p + 46, nameLen);
+                    entries.Add(new Entry
+                    {
+                        Name = name,
+                        Method = method,
+                        CompressedSize = compSize,
+                        UncompressedSize = uncompSize,
+                        LocalHeaderOffset = localOffset
+                    });
+                    p += 46 + nameLen + extraLen + commentLen;
+                }
+            }
+
+            /// <summary>Exact name first, then a match on the file name alone (any folder). Case ignored.</summary>
+            public Entry Find(string name)
+            {
+                name = name.Replace('\\', '/');
+                for (int i = 0; i < entries.Count; i++)
+                    if (string.Equals(entries[i].Name, name, StringComparison.OrdinalIgnoreCase)) return entries[i];
+                string file = Path.GetFileName(name);
+                for (int i = 0; i < entries.Count; i++)
+                    if (string.Equals(Path.GetFileName(entries[i].Name), file, StringComparison.OrdinalIgnoreCase)) return entries[i];
+                return null;
+            }
+
+            public Stream Open(Entry e)
+            {
+                byte[] local = new byte[30];
+                stream.Seek(e.LocalHeaderOffset, SeekOrigin.Begin);
+                ReadFully(stream, local, 30);
+                if (BitConverter.ToUInt32(local, 0) != 0x04034b50) throw new Exception($"bad local header for '{e.Name}'");
+                int nameLen = BitConverter.ToUInt16(local, 26);
+                int extraLen = BitConverter.ToUInt16(local, 28);
+                long dataStart = e.LocalHeaderOffset + 30 + nameLen + extraLen;
+
+                Stream raw = new SubStream(stream, dataStart, e.CompressedSize);
+                if (e.Method == 0) return raw;
+                if (e.Method == 8) return new DeflateStream(raw, CompressionMode.Decompress);
+                throw new Exception($"zip method {e.Method} not supported for '{e.Name}'");
+            }
+
+            private static void ReadFully(Stream s, byte[] buf, int count)
+            {
+                int read = 0;
+                while (read < count)
+                {
+                    int n = s.Read(buf, read, count - read);
+                    if (n <= 0) throw new EndOfStreamException();
+                    read += n;
+                }
+            }
+        }
+
+        /// <summary>Read-only window over part of another stream.</summary>
+        private sealed class SubStream : Stream
+        {
+            private readonly Stream inner;
+            private readonly long start;
+            private readonly long length;
+            private long position;
+
+            public SubStream(Stream inner, long start, long length)
+            {
+                this.inner = inner;
+                this.start = start;
+                this.length = length;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => length;
+            public override long Position { get => position; set => throw new NotSupportedException(); }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                long left = length - position;
+                if (left <= 0) return 0;
+                if (count > left) count = (int)left;
+                inner.Seek(start + position, SeekOrigin.Begin);
+                int n = inner.Read(buffer, offset, count);
+                if (n > 0) position += n;
+                return n;
+            }
+
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
         }
     }
 }

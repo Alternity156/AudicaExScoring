@@ -24,8 +24,6 @@ ScoreOverlay
 Functionality of these mods has been added as options.
 
 ## Optional Dependencies
-[SongDataLoader](https://github.com/MeepsKitten/Audica-SongDataLoader) (Recommended for full experience) Required to show album art.
-
 [SongRequest](https://github.com/Silzoid/SongRequest) (Requires [TwitchConnectorMod](https://github.com/steglasaurous/twitch-connector-mod)) Full twitch song request support through the folder system.
 
 ## EX Scoring

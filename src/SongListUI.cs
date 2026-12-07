@@ -344,12 +344,9 @@ namespace ExScoringMod
             AddPlaylistButton.CreatePlaylistButton(ButtonUtils.ButtonLocation.Menu);
             PerSongOptionsPage.CreateButton();
 
-            if (songDataLoaderInstalled)
-            {
-                Transform parent = launchPanelCenterTitleLabel.transform.parent;
-                int layer = launchPanelCenterTitleLabel.gameObject.layer;
-                AlbumArt.CreateAlbumArtCanvas(parent, layer);
-            }
+            AlbumArt.CreateAlbumArtCanvas(
+                launchPanelCenterTitleLabel.transform.parent,
+                launchPanelCenterTitleLabel.gameObject.layer);
 
             if (string.IsNullOrEmpty(selectedSong))
                 SetLaunchPanelContentVisible(false);
@@ -421,8 +418,7 @@ namespace ExScoringMod
             if (CommunityMapManager.IsActive) CommunityMapManager.EnforceLaunchPanel();
             else CommunityMapManager.RestoreLaunchPanel();
 
-            if (songDataLoaderInstalled)
-                AlbumArt.UpdateAlbumArt(songData.songID);
+            AlbumArt.UpdateAlbumArt(songData);
         }
 
         /// <summary>

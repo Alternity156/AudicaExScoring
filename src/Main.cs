@@ -6,7 +6,7 @@ using System.Linq;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonOptionalDependencies("AuthorableModifiers", "SongDataLoader")]
+[assembly: MelonOptionalDependencies("AuthorableModifiers")]
 
 namespace ExScoringMod
 {
@@ -18,7 +18,6 @@ namespace ExScoringMod
         public static bool gameHasLoaded = false;
         public static bool authorableInstalled = false;
         public static bool modSettingsInstalled = false;
-        public static bool songDataLoaderInstalled = false;
         public static bool songRequestInstalled = false;
         public static bool suppressShellPageAnimations = false;
         public static bool songPageSetupQueued = false;
@@ -130,13 +129,6 @@ namespace ExScoringMod
                 modSettingsInstalled = true;
                 DebugLog.Log("ModSettings detected");
                 ModSettingsBlocker.Apply();
-            }
-
-            // Check if SongDataLoader is installed (optional — enables album art)
-            if (MelonHandler.Mods.Any(it => it.Info.SystemType.Name == "SongDataLoader"))
-            {
-                songDataLoaderInstalled = true;
-                DebugLog.Log("SongDataLoader detected — album art enabled");
             }
 
             // Check if SongRequest (Silzoid's optional mod) is installed.
