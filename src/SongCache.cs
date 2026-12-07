@@ -97,6 +97,64 @@ namespace ExScoringMod
         // (set by SongCache.Set). Older entries for songs with a tempo of 999.5+ may hold a
         // locale-dependent ID and are dropped on load so they get recomputed once.
         public bool InvariantDescriptorId;
+
+        // True when SongID/CueChecksum were computed with MirrorNeutralChecksumPatch active
+        // (set by SongCache.Set). Older entries may have been built with mirror mode on, which
+        // gives a different ID, so entries without it are dropped on load and rescanned once.
+        public bool MirrorNeutralId;
+    }
+
+    /// <summary>
+    /// Makes custom song IDs and community map leaderboard IDs independent of mirror mode.
+    ///
+    /// SongCues.CalculateChecksumForCues (used for every custom songID through
+    /// CalculateChecksumForAllCues, and for community map leaderboard IDs) reads
+    /// KataConfig.MirrorMode() once and passes it to every SongCues.Cue.GetDescriptor(mirrorMode).
+    /// GetDescriptor's only use of it is to swap handType 1 and 2 in the string (Ghidra); tick,
+    /// tickLength, pitch, velocity, gridOffset, behavior and zOffset are written as stored.
+    /// SongData/ScoreData/scoring descriptors don't read mirror mode. So with mirror on, every
+    /// custom song got a different ID, and mirrored runs went to other leaderboards.
+    ///
+    /// The checksum prefix/postfix mark "computing a checksum"; while that's set, the
+    /// GetDescriptor prefix forces mirrorMode to false, giving the same hash as with mirror
+    /// off. Other GetDescriptor callers (none known) are left alone. GetDescriptor is patched
+    /// rather than KataConfig.MirrorMode() because a tiny static getter may be inlined by
+    /// IL2CPP, while GetDescriptor is a large function that won't be.
+    /// </summary>
+    [HarmonyPatch(typeof(SongCues), "CalculateChecksumForCues")]
+    internal static class MirrorNeutralChecksumPatch
+    {
+        // Depth rather than a bool, in case a checksum ever runs inside another one.
+        [ThreadStatic] internal static int depth;
+
+        public static void Prefix()
+        {
+            depth++;
+        }
+
+        public static void Postfix()
+        {
+            if (depth > 0) depth--;
+        }
+    }
+
+    [HarmonyPatch(typeof(SongCues.Cue), "GetDescriptor")]
+    internal static class MirrorNeutralCueDescriptorPatch
+    {
+        private static bool logged;
+
+        // Parameter name as in the game's metadata (Ghidra: GetDescriptor(bool mirrorMode)).
+        public static void Prefix(ref bool mirrorMode)
+        {
+            if (MirrorNeutralChecksumPatch.depth <= 0 || !mirrorMode) return;
+            mirrorMode = false;
+
+            if (!logged)
+            {
+                logged = true;
+                DebugLog.Log("[SongID] Mirror mode is on: song checksums are computed as if it were off, so IDs match the unmirrored ones");
+            }
+        }
     }
 
     /// <summary>
@@ -205,6 +263,7 @@ namespace ExScoringMod
                         entries = loadedEntries;
 
                     DebugLog.Log($"[SongCache] Loaded {entries.Count} cached song entries");
+                    DropMirrorDependentIds();
                     DropLocaleDependentIds();
                 }
                 else
@@ -216,6 +275,29 @@ namespace ExScoringMod
             {
                 DebugLog.Log($"[SongCache] Failed to load cache, starting fresh: {ex}");
                 entries = new Dictionary<string, CachedSongEntry>();
+            }
+        }
+
+        /// <summary>
+        /// Drops entries cached before MirrorNeutralChecksumPatch. Whether mirror mode was on
+        /// when they were scanned isn't recorded, so all of them are rescanned once (one slow
+        /// boot); new entries carry MirrorNeutralId and are kept.
+        /// </summary>
+        private static void DropMirrorDependentIds()
+        {
+            List<string> stale = new List<string>();
+            foreach (var kv in entries)
+            {
+                if (kv.Value == null || !kv.Value.MirrorNeutralId) stale.Add(kv.Key);
+            }
+
+            foreach (string key in stale)
+                entries.Remove(key);
+
+            if (stale.Count > 0)
+            {
+                dirty = true;
+                DebugLog.Log($"[SongCache] Rescanning {stale.Count} entries cached before mirror-neutral song IDs");
             }
         }
 
@@ -269,8 +351,12 @@ namespace ExScoringMod
         public static void Set(string relativePath, CachedSongEntry entry)
         {
             EnsureLoaded();
-            // Harvested from a live ProcessSingleSong this session, so with the patch active.
-            if (entry != null) entry.InvariantDescriptorId = true;
+            // Harvested from a live ProcessSingleSong this session, so with the patches active.
+            if (entry != null)
+            {
+                entry.InvariantDescriptorId = true;
+                entry.MirrorNeutralId = true;
+            }
             entries[relativePath] = entry;
             dirty = true;
         }

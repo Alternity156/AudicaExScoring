@@ -28,6 +28,8 @@ namespace ExScoringMod
     /// function (the 32-char checksum part is skipped, so a stale SongCues.I can't affect it).
     /// The checksum itself is computed here from freshly loaded map cues, because the game's
     /// function reads SongCues.I.mCues, which in the menu can still hold the last played song.
+    /// The checksum ignores mirror mode (MirrorNeutralChecksumPatch in SongCache.cs), so a
+    /// map has one ID whether mirror mode is on or off.
     /// </summary>
     internal static class CommunityMapManager
     {
@@ -42,10 +44,9 @@ namespace ExScoringMod
             public long writeTicks;      // file write time when scanned
             public string viewKey;       // ViewKeyPrefix + path
 
-            // Leaderboard ID cache. The checksum includes the cue descriptors with mirror mode,
-            // so a mirror toggle gives a different ID (same as the game).
+            // Leaderboard ID cache. Mirror mode doesn't change the checksum (see
+            // MirrorNeutralChecksumPatch), so one ID per file.
             public string leaderboardId;
-            public bool idMirror;
         }
 
         private static readonly List<Entry> entries = new List<Entry>();
@@ -146,7 +147,6 @@ namespace ExScoringMod
                     if (idCache.TryGetValue(file, out Entry old) && old.writeTicks == ticks && old.parentSongID == e.parentSongID)
                     {
                         e.leaderboardId = old.leaderboardId;
-                        e.idMirror = old.idMirror;
                     }
 
                     entries.Add(e);
@@ -370,10 +370,7 @@ namespace ExScoringMod
         {
             if (e == null) return null;
 
-            bool mirror = false;
-            try { mirror = KataConfig.MirrorMode(); } catch { }
-
-            if (e.leaderboardId != null && e.idMirror == mirror) return e.leaderboardId;
+            if (e.leaderboardId != null) return e.leaderboardId;
 
             try
             {
@@ -395,10 +392,9 @@ namespace ExScoringMod
                 if (!EnsureIdSuffix(parent, e.path)) return null; // retried next time
 
                 e.leaderboardId = parent.songID + "_" + checksum + idSuffix;
-                e.idMirror = mirror;
                 idCache[e.path] = e;
 
-                DebugLog.Log($"[CommunityMaps] ID for '{Path.GetFileName(e.path)}' (mirror={mirror}): {e.leaderboardId}");
+                DebugLog.Log($"[CommunityMaps] ID for '{Path.GetFileName(e.path)}': {e.leaderboardId}");
                 return e.leaderboardId;
             }
             catch (Exception ex)
