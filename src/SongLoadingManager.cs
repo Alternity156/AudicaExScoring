@@ -22,14 +22,10 @@ namespace ExScoringMod
         private static TextMeshPro campaignButtonLabel = null;
         private static string originalCampaignButtonText = null;
 
-        private static GunButton partyButton = null;
-        private static TextMeshPro partyButtonLabel = null;
-        private static string originalPartyButtonText = null;
-
         private static bool searching = false;
         private static bool disabled = false;
 
-        /// <summary>True while a song-list reload has Solo/Campaign/Party switched off.</summary>
+        /// <summary>True while a song-list reload has Solo/Campaign switched off.</summary>
         public static bool ButtonsDisabled => disabled;
 
         private static List<Action> postProcessingActions = new List<Action>();
@@ -67,8 +63,8 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// Disables Solo, Campaign, and (if ModSettings is not installed) Party buttons
-        /// while a song list reload is in progress.
+        /// Disables the Solo and Campaign buttons while a song list reload is in progress.
+        /// The Party slot is Online Play (OnlinePlayButton) and stays shootable.
         /// </summary>
         public static void UpdateUI()
         {
@@ -97,19 +93,6 @@ namespace ExScoringMod
             originalCampaignButtonText = campaignButtonLabel.text;
             campaignButtonLabel.text = "Loading...";
             campaignButton.SetInteractable(false);
-
-            if (!ExScoring.modSettingsInstalled)
-            {
-                if (partyButton == null)
-                {
-                    partyButton = GameObject.Find("menu/ShellPage_Main/page/ShellPanel_Center/Party/Button").GetComponent<GunButton>();
-                    partyButtonLabel = GameObject.Find("menu/ShellPage_Main/page/ShellPanel_Center/Party/Label").GetComponent<TextMeshPro>();
-                    GameObject.Destroy(partyButtonLabel.gameObject.GetComponent<Localizer>());
-                }
-                originalPartyButtonText = partyButtonLabel.text;
-                partyButtonLabel.text = "Loading...";
-                partyButton.SetInteractable(false);
-            }
         }
 
         private static IEnumerator PostProcess()
@@ -171,12 +154,6 @@ namespace ExScoringMod
 
                 campaignButton.SetInteractable(true);
                 campaignButtonLabel.text = originalCampaignButtonText;
-
-                if (!ExScoring.modSettingsInstalled)
-                {
-                    partyButton.SetInteractable(true);
-                    partyButtonLabel.text = originalPartyButtonText;
-                }
             }
 
             disabled = false;

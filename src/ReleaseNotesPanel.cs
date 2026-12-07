@@ -31,7 +31,7 @@ namespace ExScoringMod
             // the early returns further down must not skip them.
             ModeButtons.Setup();
 
-            // Online Play in place of Tutorial (OnlinePlayButton.cs).
+            // Online Play in place of Party (OnlinePlayButton.cs). Tutorial stays native.
             OnlinePlayButton.Setup();
 
             GameObject left = GameObject.Find("menu/ShellPage_Main/page/ShellPanel_Left");

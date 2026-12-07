@@ -39,6 +39,9 @@ namespace ExScoringMod
     /// page. Shooting one swaps the Settings menu to that category's page in place, like the
     /// native Audio/Graphics/... buttons, and its Back returns to Main (see the Settings menu
     /// host region below and the ShowPage / BackOut patches in Hooks.cs).
+    ///
+    /// Just below them, a "Mod Settings" header and one button per other mod's MelonPreferences
+    /// category (ModSettingsPage, the built-in Mod Settings mod). Those open the same way.
     /// </summary>
     internal static class GlobalOptions
     {
@@ -1400,9 +1403,11 @@ namespace ExScoringMod
 
         // ── Settings menu host ────────────────────────────────────────────────
         // The game's own Settings OptionsMenu (menu/ShellPage_Settings/.../Options). Its Main page
-        // gets an "ExScoring" header + a button per category; a category page is drawn on it with
+        // gets an "ExScoring" header + a button per category, then a "Mod Settings" header + a
+        // button per other mod (ModSettingsPage); a category page is drawn on it with
         // OptionsMenuClone.DrawOn (blank Customization page + our rows), so it replaces Main in place.
-        // MenuState stays SettingsPage throughout.
+        // MenuState stays SettingsPage throughout. Leaving a mod's page saves and applies its
+        // changes (ModSettingsPage.ApplyIfDirty).
 
         private const string SettingsPageName = "ShellPage_Settings";
         private const string SettingsHeader = "ExScoring";
@@ -1442,6 +1447,7 @@ namespace ExScoringMod
                     if (shell == null) return false;
 
                     // A new Settings menu (menu scene rebuilt): forget anything drawn on the old one.
+                    ModSettingsPage.ApplyIfDirty();
                     settingsCategory = null;
                     settingsCustomDrawn = false;
                     settingsMenu = menu;
@@ -1481,6 +1487,7 @@ namespace ExScoringMod
 
             DebugLog.Log($"[Options] Settings menu: native page {page} replaces {settingsCategory?.Title}");
             ColorPickerPopup.CancelIfOpen();
+            ModSettingsPage.ApplyIfDirty(); // a mod's page was left
             settingsCategory = null;
             settingsCustomDrawn = false;
             // Back handled natively lands on Main (the Postfix restores the scroll); any other page
@@ -1604,6 +1611,7 @@ namespace ExScoringMod
 
             DebugLog.Log($"[Options] Settings menu: Back from {settingsCategory?.Title}");
             ColorPickerPopup.CancelIfOpen();
+            ModSettingsPage.ApplyIfDirty(); // a mod's page was left
             settingsCategory = null;
             settingsCustomDrawn = false;
             menu.ShowPage(OptionsMenu.Page.Main); // Postfix adds our buttons again
@@ -1613,7 +1621,17 @@ namespace ExScoringMod
         private static void AppendSettingsButtons(OptionsMenu menu)
         {
             var cats = Categories.FindAll(c => c.InSettingsMenu);
-            if (cats.Count == 0) return;
+            List<OptionsCategory> modCats;
+            try
+            {
+                modCats = ModSettingsPage.GetCategories();
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log("[Options] Settings menu: mod categories failed: " + e);
+                modCats = new List<OptionsCategory>();
+            }
+            if (cats.Count == 0 && modCats.Count == 0) return;
 
             var existing = menu.scrollable != null ? menu.scrollable.mRows : null;
             int start = existing != null ? existing.Count : 0;
@@ -1623,28 +1641,37 @@ namespace ExScoringMod
             {
                 OptionsMenuClone.AppendOn(menu, settingsShellPage, () =>
                 {
-                    OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, SettingsHeader));
-                    for (int i = 0; i < cats.Count; i += 2)
-                    {
-                        OptionsCategory a = cats[i];
-                        GameObject left = OptionsMenuClone.CreateButton(0, a.Title, () => OnSettingsCategoryShot(a));
-                        GameObject right = null;
-                        if (i + 1 < cats.Count)
-                        {
-                            OptionsCategory b = cats[i + 1];
-                            right = OptionsMenuClone.CreateButton(1, b.Title, () => OnSettingsCategoryShot(b));
-                        }
-                        OptionsMenuClone.AddRow(left, right);
-                    }
+                    AddSettingsCategorySection(SettingsHeader, cats);
+                    AddSettingsCategorySection(ModSettingsPage.HeaderTitle, modCats);
                 });
             }
             finally
             {
                 appendingSettingsButtons = false;
             }
-            DebugLog.Log($"[Options] Settings menu: added {cats.Count} category buttons");
+            DebugLog.Log($"[Options] Settings menu: added {cats.Count} category buttons, {modCats.Count} mod buttons");
 
             MoveSettingsRowsAboveGeneral(menu, start);
+        }
+
+        /// <summary>A header and the categories' buttons, two per row. Nothing when the list is empty.</summary>
+        private static void AddSettingsCategorySection(string header, List<OptionsCategory> cats)
+        {
+            if (cats == null || cats.Count == 0) return;
+
+            OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, header));
+            for (int i = 0; i < cats.Count; i += 2)
+            {
+                OptionsCategory a = cats[i];
+                GameObject left = OptionsMenuClone.CreateButton(0, a.Title, () => OnSettingsCategoryShot(a));
+                GameObject right = null;
+                if (i + 1 < cats.Count)
+                {
+                    OptionsCategory b = cats[i + 1];
+                    right = OptionsMenuClone.CreateButton(1, b.Title, () => OnSettingsCategoryShot(b));
+                }
+                OptionsMenuClone.AddRow(left, right);
+            }
         }
 
         private static void OnSettingsCategoryShot(OptionsCategory cat)

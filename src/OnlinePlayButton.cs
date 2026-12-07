@@ -6,19 +6,20 @@ using UnityEngine.Events;
 namespace ExScoringMod
 {
     /// <summary>
-    /// Turns the Main page's native Tutorial button into "Online Play", the same way the Mod
-    /// Settings mod turns the Party button into "Mod Settings": relabel it (removing its Localizer,
-    /// which would put the text back) and replace its hit event. Shooting it opens the Online Play
-    /// screen (OnlinePlayScreen), connecting first if Online Play is enabled. Set up from
-    /// ReleaseNotesPanel.Setup() on every Main page entry (the menu scene, and so the button, is
-    /// rebuilt after every song).
+    /// Turns the Main page's native Party button into "Online Play" (the slot the standalone Mod
+    /// Settings mod used for its "Mod Settings" button; mod settings are now on the Settings menu,
+    /// see ModSettingsPage): relabel it (removing its Localizer, which would put the text back) and
+    /// replace its hit event. Shooting it opens the Online Play screen (OnlinePlayScreen),
+    /// connecting first if Online Play is enabled. Set up from ReleaseNotesPanel.Setup() on every
+    /// Main page entry (the menu scene, and so the button, is rebuilt after every song). The
+    /// Tutorial button is left native.
     ///
     /// Also greys out the Main page's Campaign button while the player is in an online lobby (Tick).
     /// </summary>
     internal static class OnlinePlayButton
     {
         private const string CenterPanelPath = "menu/ShellPage_Main/page/ShellPanel_Center";
-        private const string TutorialName = "Tutorial";
+        private const string PartyName = "Party";
         private const string Label = "Online Play";
 
         // Campaign is greyed out (not shootable, dimmed label) while in an online lobby, on the
@@ -96,15 +97,15 @@ namespace ExScoringMod
                 return;
             }
 
-            Transform tutorial = FindTutorial(center.transform);
-            if (tutorial == null)
+            Transform party = FindParty(center.transform);
+            if (party == null)
             {
-                DebugLog.Log("[OnlinePlayButton] Tutorial button not found, not adding Online Play");
+                DebugLog.Log("[OnlinePlayButton] Party button not found, not adding Online Play");
                 return;
             }
 
-            Transform labelT = tutorial.Find("Label");
-            TextMeshPro label = labelT != null ? labelT.GetComponent<TextMeshPro>() : tutorial.gameObject.GetComponentInChildren<TextMeshPro>(true);
+            Transform labelT = party.Find("Label");
+            TextMeshPro label = labelT != null ? labelT.GetComponent<TextMeshPro>() : party.gameObject.GetComponentInChildren<TextMeshPro>(true);
             if (label != null)
             {
                 Localizer localizer = label.gameObject.GetComponent<Localizer>();
@@ -112,11 +113,11 @@ namespace ExScoringMod
                 label.text = Label;
             }
 
-            Transform buttonT = tutorial.Find("Button");
-            GunButton button = buttonT != null ? buttonT.GetComponent<GunButton>() : tutorial.gameObject.GetComponentInChildren<GunButton>(true);
+            Transform buttonT = party.Find("Button");
+            GunButton button = buttonT != null ? buttonT.GetComponent<GunButton>() : party.gameObject.GetComponentInChildren<GunButton>(true);
             if (button == null)
             {
-                DebugLog.Log("[OnlinePlayButton] no GunButton on the Tutorial button");
+                DebugLog.Log("[OnlinePlayButton] no GunButton on the Party button");
                 return;
             }
 
@@ -124,20 +125,20 @@ namespace ExScoringMod
             button.onHitEvent.AddListener(new Action(OnShot));
         }
 
-        private static Transform FindTutorial(Transform center)
+        private static Transform FindParty(Transform center)
         {
-            Transform byName = center.Find(TutorialName);
+            Transform byName = center.Find(PartyName);
             if (byName != null) return byName;
 
-            // Fallback: the child whose label reads "Tutorial" (or already reads "Online Play").
+            // Fallback: the child whose label reads "Party" (or already reads "Online Play").
             for (int i = 0; i < center.childCount; i++)
             {
                 Transform child = center.GetChild(i);
                 TextMeshPro text = child.gameObject.GetComponentInChildren<TextMeshPro>(true);
                 if (text == null || text.text == null) continue;
-                if (text.text.IndexOf("tutorial", StringComparison.OrdinalIgnoreCase) >= 0 || text.text == Label)
+                if (text.text.IndexOf("party", StringComparison.OrdinalIgnoreCase) >= 0 || text.text == Label)
                 {
-                    DebugLog.Log($"[OnlinePlayButton] Tutorial button found by label: {child.name}");
+                    DebugLog.Log($"[OnlinePlayButton] Party button found by label: {child.name}");
                     return child;
                 }
             }
