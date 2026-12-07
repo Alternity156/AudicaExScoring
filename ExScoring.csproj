@@ -248,6 +248,7 @@
     <Compile Include="src\GlobalOptions.cs" />
     <Compile Include="src\GradeDisplay.cs" />
     <Compile Include="src\GradeSystem.cs" />
+    <Compile Include="src\GunFirepoint.cs" />
     <Compile Include="src\GunTricks.cs" />
     <Compile Include="src\HoldDiagnostics.cs" />
     <Compile Include="src\LanguageOverride.cs" />
