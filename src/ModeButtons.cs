@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Reflection;
 using Harmony;
 using TMPro;
 using UnityEngine;
@@ -65,6 +66,14 @@ namespace ExScoringMod
         private static GameObject songExIndicator;
         private static LeaderboardDisplay songPageDisplay;
         private static int songPageDisplayId;
+
+        // Scoring mode the per-song leaderboard last loaded in (null until its first load). When it
+        // differs from Config.ExType the panel still holds the other mode's rows - e.g. the mode was
+        // switched from the Main page or Options while the song page was hidden.
+        private static bool? lastSongLeaderboardEx;
+        // Bumped on every per-song UpdateLeaderboard, so RefreshSongLeaderboard can tell whether
+        // native's ViewTop() actually reached it or just re-showed what the panel already had.
+        private static int songLeaderboardUpdates;
 
         /// <summary>
         /// Creates both Main page buttons if they don't already exist, then syncs the indicators.
@@ -366,25 +375,23 @@ namespace ExScoringMod
         private static void RefreshSongPage(bool ex)
         {
             LeaderboardDisplay display = songPageDisplay;
-            if (display == null || !display.gameObject.activeInHierarchy) return;
+            if (display == null || !display.gameObject.activeInHierarchy)
+            {
+                // Not on screen: the next song page refresh (Hooks.cs, RefreshSongLeaderboard) sees
+                // lastSongLeaderboardEx != Config.ExType and forces a reload then.
+                DebugLog.Log("[ExScoring] ModeButtons: song page leaderboard not on screen, it will reload on the next song page visit.");
+                return;
+            }
 
             if (ex)
             {
                 DebugLog.Log("[ExScoring] ModeButtons: refreshing song page leaderboard via the EX UpdateLeaderboard path.");
-                try
-                {
-                    ExScoring.OnlineLeaderboardUpdateLeaderboardPatch.Prefix(null, display,
-                        OnlineLeaderboard.GetCurrentSongLeaderboardID(), display.mode);
-                }
-                catch (Exception e)
-                {
-                    DebugLog.Log("[ExScoring] ModeButtons: EX song leaderboard refresh failed: " + e);
-                }
+                ForceSongLeaderboardUpdate(display, display.mode);
             }
             else
             {
                 DebugLog.Log("[ExScoring] ModeButtons: refreshing song page leaderboard via ViewTop().");
-                display.ViewTop();
+                RefreshSongLeaderboard(display);
             }
 
             SongInfoPanel songInfoPanel = UnityEngine.Object.FindObjectOfType<SongInfoPanel>();
@@ -396,15 +403,184 @@ namespace ExScoringMod
             }
         }
 
+        // ── Song leaderboard refresh (used by Hooks.cs for every song page leaderboard reload) ──
+
         /// <summary>
-        /// Every leaderboard refresh: makes sure the per-song panel on the launch page has its mode
-        /// buttons. A Postfix runs even when the EX Prefix in ExLeaderboardDisplay.cs skips native.
+        /// The active per-song leaderboard panel (not the Main page Total one), or null. Use this
+        /// instead of FindObjectOfType&lt;LeaderboardDisplay&gt;(), which can return the Total panel.
+        /// </summary>
+        public static LeaderboardDisplay FindSongLeaderboard()
+        {
+            var displays = UnityEngine.Object.FindObjectsOfType<LeaderboardDisplay>();
+            if (displays == null) return null;
+            for (int i = 0; i < displays.Length; i++)
+            {
+                LeaderboardDisplay d = displays[i];
+                if (d != null && !d.totalLeaderboards) return d;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Shows Top for the selected song in the current scoring mode. Calls native ViewTop() as
+        /// before; if that didn't reach UpdateLeaderboard (native re-shows what the panel already
+        /// holds when the song is unchanged), the reload is forced when:
+        /// - the panel last loaded in the other mode (mode switched while the song page was hidden), or
+        /// - EX is on (native's held rows are never EX rows, so they must not stay up).
+        /// In Audica mode with nothing changed, native's held rows are already right and are kept.
+        /// </summary>
+        public static void RefreshSongLeaderboard(LeaderboardDisplay display)
+        {
+            if (display == null) return;
+
+            bool stale = lastSongLeaderboardEx.HasValue && lastSongLeaderboardEx.Value != Config.ExType;
+            int before = songLeaderboardUpdates;
+
+            display.ViewTop();
+
+            if (songLeaderboardUpdates != before) return; // reached UpdateLeaderboard, handled there
+            if (!stale && !Config.ExType) return;
+
+            DebugLog.Log($"[ExScoring] ModeButtons: ViewTop() didn't reach UpdateLeaderboard (stale={stale}, ExType={Config.ExType}), forcing a reload.");
+            ForceSongLeaderboardUpdate(display, OnlineLeaderboard.LeaderboardMode.Top);
+        }
+
+        /// <summary>
+        /// Reloads the per-song leaderboard in the current scoring mode without going through
+        /// ViewTop(). EX: runs the EX UpdateLeaderboard patch directly. Audica: calls native
+        /// OnlineLeaderboard.UpdateLeaderboard (through reflection, which also runs the patch, so the
+        /// EX rows/buttons are restored first); if that can't be called, falls back to the patch's
+        /// restore step plus ViewTop().
+        /// </summary>
+        private static void ForceSongLeaderboardUpdate(LeaderboardDisplay display, OnlineLeaderboard.LeaderboardMode mode)
+        {
+            if (display == null) return;
+
+            string leaderboardID = OnlineLeaderboard.GetCurrentSongLeaderboardID();
+
+            if (Config.ExType)
+            {
+                try
+                {
+                    ExScoring.OnlineLeaderboardUpdateLeaderboardPatch.Prefix(null, display, leaderboardID, mode);
+                    NoteSongLeaderboardUpdate(display);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[ExScoring] ModeButtons: EX song leaderboard refresh failed: " + e);
+                }
+                return;
+            }
+
+            if (TryInvokeNativeUpdateLeaderboard(display, leaderboardID, mode))
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: Audica song leaderboard reloaded via native UpdateLeaderboard.");
+                return;
+            }
+
+            DebugLog.Log("[ExScoring] ModeButtons: native UpdateLeaderboard not callable, falling back to row restore + ViewTop().");
+            try
+            {
+                // With ExType off the patch only restores the native rows/buttons and returns true.
+                ExScoring.OnlineLeaderboardUpdateLeaderboardPatch.Prefix(null, display, leaderboardID, mode);
+                NoteSongLeaderboardUpdate(display);
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: Audica row restore failed: " + e);
+            }
+            display.ViewTop();
+        }
+
+        /// <summary>
+        /// Calls OnlineLeaderboard.UpdateLeaderboard(display, id, mode) for real (Harmony patches
+        /// included). Static method: called directly. Instance method: the instance is taken from a
+        /// static property/field of type OnlineLeaderboard (the game's singleton). Returns false if
+        /// neither is found or the call throws.
+        /// </summary>
+        private static bool TryInvokeNativeUpdateLeaderboard(LeaderboardDisplay display, string leaderboardID, OnlineLeaderboard.LeaderboardMode mode)
+        {
+            try
+            {
+                Type type = typeof(OnlineLeaderboard);
+                const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+                MethodInfo method = null;
+                foreach (MethodInfo m in type.GetMethods(any))
+                {
+                    if (m.Name != "UpdateLeaderboard") continue;
+                    if (m.GetParameters().Length != 3) continue;
+                    method = m;
+                    break;
+                }
+                if (method == null)
+                {
+                    DebugLog.Log("[ExScoring] ModeButtons: OnlineLeaderboard.UpdateLeaderboard(3 params) not found.");
+                    return false;
+                }
+
+                object target = null;
+                if (!method.IsStatic)
+                {
+                    target = FindOnlineLeaderboardInstance(type);
+                    if (target == null)
+                    {
+                        DebugLog.Log("[ExScoring] ModeButtons: no OnlineLeaderboard instance found (no static singleton property/field).");
+                        return false;
+                    }
+                }
+
+                method.Invoke(target, new object[] { display, leaderboardID, mode });
+                return true;
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: native UpdateLeaderboard call failed: " + e);
+                return false;
+            }
+        }
+
+        private static object FindOnlineLeaderboardInstance(Type type)
+        {
+            const BindingFlags statics = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+            foreach (PropertyInfo p in type.GetProperties(statics))
+            {
+                if (p.PropertyType != type || p.GetIndexParameters().Length != 0 || !p.CanRead) continue;
+                object value = p.GetValue(null, null);
+                if (value != null) return value;
+            }
+
+            foreach (FieldInfo f in type.GetFields(statics))
+            {
+                if (f.FieldType != type) continue;
+                object value = f.GetValue(null);
+                if (value != null) return value;
+            }
+
+            return null;
+        }
+
+        /// <summary>Records a per-song leaderboard load: which mode it was in, and that it happened.</summary>
+        private static void NoteSongLeaderboardUpdate(LeaderboardDisplay display)
+        {
+            if (display == null || display.totalLeaderboards) return;
+            lastSongLeaderboardEx = Config.ExType;
+            songLeaderboardUpdates++;
+        }
+
+        /// <summary>
+        /// Every leaderboard refresh: records the per-song load (see RefreshSongLeaderboard) and makes
+        /// sure the per-song panel on the launch page has its mode buttons. A Postfix runs even when
+        /// the EX Prefix in ExLeaderboardDisplay.cs skips native.
         /// </summary>
         [HarmonyPatch(typeof(OnlineLeaderboard), "UpdateLeaderboard")]
         private static class SongPageModeButtonsPatch
         {
             private static void Postfix(LeaderboardDisplay display)
             {
+                NoteSongLeaderboardUpdate(display);
+
                 try
                 {
                     SetupSongPage(display);

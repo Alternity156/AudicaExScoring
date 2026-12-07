@@ -469,11 +469,14 @@ namespace ExScoringMod
                     yield break;
                 }
 
-                var leaderboard = UnityEngine.Object.FindObjectOfType<LeaderboardDisplay>();
+                // Song panel only - FindObjectOfType could return the Main page's Total panel.
+                var leaderboard = ModeButtons.FindSongLeaderboard();
                 if (leaderboard != null)
                 {
-                    DebugLog.Log($"[ExScoring] RefreshLeaderboardWhenReady: found LeaderboardDisplay after {f} frame(s) for {songIdAtCallTime}, calling ViewTop().");
-                    leaderboard.ViewTop();
+                    DebugLog.Log($"[ExScoring] RefreshLeaderboardWhenReady: found LeaderboardDisplay after {f} frame(s) for {songIdAtCallTime}, refreshing.");
+                    // Forces a real reload if the scoring mode changed while the song page was
+                    // hidden (e.g. Main page mode buttons), where plain ViewTop() keeps the old rows.
+                    ModeButtons.RefreshSongLeaderboard(leaderboard);
                     yield break;
                 }
 
@@ -571,11 +574,11 @@ namespace ExScoringMod
 
                 // EX leaderboard — panel already exists/active on the song page here, so a direct find +
                 // ViewTop() is enough (no need for the post-scene-rebuild polling coroutine used elsewhere).
-                var leaderboard = UnityEngine.Object.FindObjectOfType<LeaderboardDisplay>();
+                var leaderboard = ModeButtons.FindSongLeaderboard();
                 if (leaderboard != null)
                 {
-                    DebugLog.Log("[ExScoring] GunButtonOnHit: refreshing leaderboard via ViewTop().");
-                    leaderboard.ViewTop();
+                    DebugLog.Log("[ExScoring] GunButtonOnHit: refreshing leaderboard.");
+                    ModeButtons.RefreshSongLeaderboard(leaderboard);
                 }
                 else
                 {
@@ -754,9 +757,9 @@ namespace ExScoringMod
                 RefreshIntensityGraph();
                 AddPlaylistButton.UpdateForSelection();
 
-                var leaderboard = UnityEngine.Object.FindObjectOfType<LeaderboardDisplay>();
+                var leaderboard = ModeButtons.FindSongLeaderboard();
                 if (leaderboard != null)
-                    leaderboard.ViewTop();
+                    ModeButtons.RefreshSongLeaderboard(leaderboard);
 
                 var songInfo = UnityEngine.Object.FindObjectOfType<SongInfoPanel>();
                 if (songInfo != null)
