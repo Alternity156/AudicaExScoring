@@ -633,12 +633,12 @@ namespace ExScoringMod
                     () => OptionsMenuFunctions.chainArrowStyle,
                     v => { OptionsMenuFunctions.chainArrowStyle = v; OptionsMenuFunctions.SetChainArrowStyle(v); },
                     0,
-                    "Line: an arrow drawn on the chain line. Node: each chain node is shaped as an arrow pointing at the next node");
+                    "Line: an arrow drawn on the chain line. Kite / Triangle: each chain node is shaped as a kite or a triangle pointing at the next node");
                 var nodeLengthSlider = OptionsMenuClone.CreateSlider(1, "Node Arrow Length",
                     () => OptionsMenuFunctions.nodeArrowLength,
                     v => { OptionsMenuFunctions.nodeArrowLength = v; OptionsMenuFunctions.SetNodeArrowLength(v); },
                     1.2f, 3f, 0.05f, 1.9f, "N2",
-                    "Node style only: how far the node's tip stretches, as a multiple of a normal node's point");
+                    "Kite and Triangle styles only: how far the node's tip stretches, as a multiple of a normal node's point");
                 OptionsMenuClone.AddRow(arrowStyleCycle, nodeLengthSlider);
 
                 var arrowColorCycle = OptionsMenuClone.CreateCycle(0, "Arrow Color", OptionsMenuFunctions.ArrowColorOptions,

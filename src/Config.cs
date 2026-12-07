@@ -38,8 +38,8 @@ namespace ExScoringMod
         public static float ArrowWidth;
         public static float ArrowLength;
         public static bool EnableChainArrow;
-        public static int ChainArrowStyle;     // 0 = Line (arrow drawn on the chain line), 1 = Node (chain nodes shaped as arrows)
-        public static float NodeArrowLength;   // Node style: how far the node's tip is stretched (x the node's normal point)
+        public static int ChainArrowStyle;     // 0 = Line (arrow drawn on the chain line), 1 = Kite (chain nodes shaped as kite arrows), 2 = Triangle (chain nodes shaped as triangles)
+        public static float NodeArrowLength;   // Kite / Triangle styles: how far the node's tip is stretched (x the node's normal point)
         public static float ChainArrowMinPitchDistance;
         public static int ChainArrowMaxSimultaneous;
         public static int ChainSustainLook;    // 0 = Sustain Target, 1 = Chain Node + Ring (see ChainSustain.cs)
@@ -209,8 +209,8 @@ namespace ExScoringMod
             MelonPrefs.RegisterInt(Category, nameof(ChainLineColorMode), 0, "Chain line color: 0 = Default (Black), 1 = Hand Color");
             MelonPrefs.RegisterFloat(Category, nameof(ArrowWidth), 0.5f, "Sets the chain arrow width [0.1,1,0.05,0.5] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ArrowLength), 0.25f, "Sets the chain arrow length [0.05,1,0.05,0.25] {P}");
-            MelonPrefs.RegisterInt(Category, nameof(ChainArrowStyle), 0, "Chain arrow style: 0 = Line (arrow on the chain line), 1 = Node (chain nodes shaped as arrows)");
-            MelonPrefs.RegisterFloat(Category, nameof(NodeArrowLength), 1.9f, "Node style: how long the arrow tip of a chain node is [1.2,3,0.05,1.9] {P}");
+            MelonPrefs.RegisterInt(Category, nameof(ChainArrowStyle), 0, "Chain arrow style: 0 = Line (arrow on the chain line), 1 = Kite (chain nodes shaped as kite arrows), 2 = Triangle (chain nodes shaped as triangles)");
+            MelonPrefs.RegisterFloat(Category, nameof(NodeArrowLength), 1.9f, "Kite / Triangle styles: how long the arrow tip of a chain node is [1.2,3,0.05,1.9] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ChainArrowMinPitchDistance), 0.2f, "Minimum pitch-grid distance between chain nodes for an arrow to be drawn [0,2,0.05,0.2] {G}");
             MelonPrefs.RegisterInt(Category, nameof(ChainArrowMaxSimultaneous), 50, "Max chain arrows shown at once before thinning kicks in [10,300,5,50] {G}");
             MelonPrefs.RegisterInt(Category, nameof(ChainSustainLook), 0, "Chain sustain look: 0 = Sustain Target, 1 = Chain Node + Ring");

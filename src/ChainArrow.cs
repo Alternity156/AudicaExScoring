@@ -199,7 +199,7 @@ namespace ExScoringMod
         /// </summary>
         public static void UpdateLineArrow(Target target)
         {
-            if (!Config.EnableChainArrow || Config.ChainArrowStyle == 1)
+            if (!Config.EnableChainArrow || Config.ChainArrowStyle != 0)
             {
                 Hide(target);
                 return;
@@ -422,6 +422,12 @@ namespace ExScoringMod
         // drive its root rotation (localEuler stayed 0 all along the flight in the dump), so
         // nothing overwrites it. The tail node (no chainNext) points the way the chain came in.
         //
+        // Triangle style (ChainArrowStyle 2) uses the same copy-and-reshape, with the back half
+        // scaled by 0: the back point folds onto the line between the top and bottom points, which
+        // becomes a flat base (the back bevel walls flatten into a solid base wall). The whole mesh
+        // is then shifted back along X by a third of the tip's reach, so the triangle's centroid
+        // sits on the node's centre (where it's hit) instead of the base.
+        //
         // A node that's filtered out (Min Node Distance / Max Simultaneous), or any node while the
         // style is Line or the arrow is off, gets its original mesh and an identity rotation back.
         // Chain sustain tails (ChainSustain.cs) keep their own look and are never reshaped.
@@ -429,7 +435,12 @@ namespace ExScoringMod
         /// <summary>The back point of the kite, as a multiple of the diamond's normal point.</summary>
         private const float NodeBackScale = 0.55f;
 
-        public static bool NodeStyleActive => Config.EnableChainArrow && Config.ChainArrowStyle == 1;
+        /// <summary>The back of the triangle: the back half is folded flat onto the base.</summary>
+        private const float TriangleBackScale = 0f;
+
+        public static bool NodeStyleActive => Config.EnableChainArrow && (Config.ChainArrowStyle == 1 || Config.ChainArrowStyle == 2);
+
+        private static bool TriangleStyle => Config.ChainArrowStyle == 2;
 
         private class NodeState
         {
@@ -446,14 +457,16 @@ namespace ExScoringMod
             public Vector3[] SrcVerts;
             public Vector3[] SrcNormals;
             public float BuiltLength = -1f;
+            public bool Triangle;
         }
 
         // Keyed by the node Target's instance ID.
         private static readonly Dictionary<int, NodeState> NodeStates = new Dictionary<int, NodeState>();
         // Every spawned target by its cue index, so a node can find the target of cue.chainNext / chainPrevious.
         private static readonly Dictionary<int, Target> TargetsByCueIndex = new Dictionary<int, Target>();
-        // One kite per original mesh (keyed by the original's instance ID), shared by every node.
-        private static readonly Dictionary<int, KiteMesh> KiteMeshes = new Dictionary<int, KiteMesh>();
+        // One reshaped copy per original mesh and shape (keyed by the original's instance ID and
+        // kite / triangle), shared by every node.
+        private static readonly Dictionary<long, KiteMesh> KiteMeshes = new Dictionary<long, KiteMesh>();
 
         private static bool sNodeErrorLogged;
         private static bool sUnreadableLogged;
@@ -553,7 +566,7 @@ namespace ExScoringMod
                     return;
                 }
 
-                Mesh kite = GetKiteMesh(st.OriginalMesh);
+                Mesh kite = GetKiteMesh(st.OriginalMesh, TriangleStyle);
                 if (kite == null)
                 {
                     if (st.IsKite) SetDiamond(target, st);
@@ -663,12 +676,12 @@ namespace ExScoringMod
             st.IsKite = false;
         }
 
-        private static Mesh GetKiteMesh(Mesh original)
+        private static Mesh GetKiteMesh(Mesh original, bool triangle)
         {
             if (original == null)
                 return null;
 
-            int key = original.GetInstanceID();
+            long key = ((long)original.GetInstanceID() << 1) | (triangle ? 1L : 0L);
             if (!KiteMeshes.TryGetValue(key, out KiteMesh km) || km.Mesh == null)
             {
                 if (!original.isReadable)
@@ -682,8 +695,9 @@ namespace ExScoringMod
                 }
 
                 km = new KiteMesh();
+                km.Triangle = triangle;
                 km.Mesh = UnityEngine.Object.Instantiate(original);
-                km.Mesh.name = original.name + "_ExNodeArrow";
+                km.Mesh.name = original.name + (triangle ? "_ExNodeTriangle" : "_ExNodeArrow");
                 km.Mesh.hideFlags = HideFlags.DontUnloadUnusedAsset;
 
                 Il2CppStructArray<Vector3> v = original.vertices;
@@ -696,7 +710,7 @@ namespace ExScoringMod
                 for (int i = 0; i < nCount; i++) km.SrcNormals[i] = n[i];
 
                 KiteMeshes[key] = km;
-                DebugLog.Log("[ChainArrow] Built node arrow mesh from '" + original.name + "' (" + km.SrcVerts.Length + " vertices)");
+                DebugLog.Log("[ChainArrow] Built node " + (triangle ? "triangle" : "kite") + " mesh from '" + original.name + "' (" + km.SrcVerts.Length + " vertices)");
             }
 
             float length = Mathf.Clamp(Config.NodeArrowLength, 1f, 5f);
@@ -707,19 +721,35 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// Stretches the +X half of the diamond by `length` and the -X half by NodeBackScale.
+        /// Stretches the +X half of the diamond by `length` and the -X half by the back scale
+        /// (NodeBackScale for the kite, TriangleBackScale = 0 for the triangle).
         /// Normals get the matching inverse scale on X (x / scale, renormalised) so the bevel
         /// still lights correctly; for vertices on x = 0 the normal's own side decides the scale.
+        /// At a back scale of 0, x / scale is replaced by its limit: a normal with any X part
+        /// points straight back (the flattened base wall), one without keeps its Y and Z.
+        /// The triangle is then shifted back by a third of its tip's reach so its centroid
+        /// (base on x = 0, tip at maxX * length) sits on the node's origin.
         /// </summary>
         private static void ReshapeKite(KiteMesh km, float length)
         {
+            float back = km.Triangle ? TriangleBackScale : NodeBackScale;
             int count = km.SrcVerts.Length;
+
+            float shift = 0f;
+            if (km.Triangle)
+            {
+                float maxX = 0f;
+                for (int i = 0; i < count; i++)
+                    if (km.SrcVerts[i].x > maxX) maxX = km.SrcVerts[i].x;
+                shift = -(maxX * length) / 3f;
+            }
+
             var verts = new Il2CppStructArray<Vector3>(count);
             for (int i = 0; i < count; i++)
             {
                 Vector3 p = km.SrcVerts[i];
-                float s = p.x > 0f ? length : NodeBackScale;
-                verts[i] = new Vector3(p.x * s, p.y, p.z);
+                float s = p.x > 0f ? length : back;
+                verts[i] = new Vector3(p.x * s + shift, p.y, p.z);
             }
             km.Mesh.vertices = verts;
 
@@ -731,8 +761,21 @@ namespace ExScoringMod
                     Vector3 p = km.SrcVerts[i];
                     Vector3 nrm = km.SrcNormals[i];
                     float side = p.x != 0f ? p.x : nrm.x;
-                    float s = side > 0f ? length : (side < 0f ? NodeBackScale : 1f);
-                    normals[i] = new Vector3(nrm.x / s, nrm.y, nrm.z).normalized;
+                    float s = side > 0f ? length : (side < 0f ? back : 1f);
+
+                    if (s > 0.0001f)
+                    {
+                        normals[i] = new Vector3(nrm.x / s, nrm.y, nrm.z).normalized;
+                    }
+                    else if (Mathf.Abs(nrm.x) > 0.0001f)
+                    {
+                        normals[i] = new Vector3(nrm.x > 0f ? 1f : -1f, 0f, 0f);
+                    }
+                    else
+                    {
+                        Vector3 yz = new Vector3(0f, nrm.y, nrm.z);
+                        normals[i] = yz.sqrMagnitude > 1e-10f ? yz.normalized : new Vector3(-1f, 0f, 0f);
+                    }
                 }
                 km.Mesh.normals = normals;
             }

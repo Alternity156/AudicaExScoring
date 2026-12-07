@@ -51,7 +51,7 @@ namespace ExScoringMod
         public static bool chainSustainTestMode;
         public static float arrowWidth;
         public static float arrowLength;
-        public static readonly string[] ChainArrowStyleOptions = { "Line", "Node" };
+        public static readonly string[] ChainArrowStyleOptions = { "Line", "Kite", "Triangle" };
         public static int chainArrowStyle;
         public static float nodeArrowLength;
         public static float chainArrowMinPitchDistance;
