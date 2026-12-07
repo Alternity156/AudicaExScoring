@@ -357,6 +357,7 @@
     <Compile Include="src\SongSearchField.cs" />
     <Compile Include="src\SongSearchMenu.cs" />
     <Compile Include="src\SongTimelineGraph.cs" />
+    <Compile Include="src\SpectatorAutoCamera.cs" />
     <Compile Include="src\SpectatorCamera.cs" />
     <Compile Include="src\SpectatorDebug.cs" />
     <Compile Include="src\SpectatorDiorama.cs" />

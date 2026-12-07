@@ -20,12 +20,14 @@ namespace ExScoringMod
     ///    follows its yaw at a fixed height, and is smoothed over time (frame-rate independent).
     ///    Written in a SpectatorCam.Update Postfix from our own smoothed pose, so the native
     ///    static-camera easing never leaks in.
+    ///  - Auto: SpectatorAutoCamera. Moves by itself to keep the player and the coming targets in
+    ///    view, re-framing on the song's bar lines. Written in the same Postfix as Follow.
     ///  - Static: the game's own 3rd person static camera, which already reads SpectatorCamX/Y/Z/
     ///    Pitch/Yaw/Roll every frame (Y + 1). This page edits those prefs: sliders, a grip-grab of
     ///    the game's camera model (thirdPersonCameraVisualization, it has a collider), and 3 preset
     ///    slots. While grabbed, the camera is snapped to the hand (no track-speed lag).
     ///
-    /// Picking Follow or Static switches the game to 3rd person static (SpectatorCamMode 1 +
+    /// Picking Follow, Static or Auto switches the game to 3rd person static (SpectatorCamMode 1 +
     /// UpdateSettings, as the game's own mode button does) and turns the spectator cam on. Picking
     /// Off restores the mode from before.
     ///
@@ -43,8 +45,8 @@ namespace ExScoringMod
     {
         public const string CategoryId = "opt_spectatorcam";
 
-        public const int ModeOff = 0, ModeFollow = 1, ModeStatic = 2;
-        public static readonly string[] ModeOptions = { "Off", "Follow", "Static" };
+        public const int ModeOff = 0, ModeFollow = 1, ModeStatic = 2, ModeAuto = 3;
+        public static readonly string[] ModeOptions = { "Off", "Follow", "Static", "Auto" };
 
         public const int PresetCount = 3;
 
@@ -106,12 +108,14 @@ namespace ExScoringMod
                 foreach (string f in PresetFields)
                     MelonPrefs.RegisterFloat(c, PresetKey(i, f), 0f, "");
             }
+
+            SpectatorAutoCamera.Register();
         }
 
         public static void Load()
         {
             string c = Config.Category;
-            Mode = Mathf.Clamp(MelonPrefs.GetInt(c, P + "Mode"), ModeOff, ModeStatic);
+            Mode = Mathf.Clamp(MelonPrefs.GetInt(c, P + "Mode"), ModeOff, ModeAuto);
             prevNativeMode = MelonPrefs.GetFloat(c, P + "PrevNativeMode");
             prevNativeOn = MelonPrefs.GetBool(c, P + "PrevNativeOn");
 
@@ -124,6 +128,8 @@ namespace ExScoringMod
 
             if (!MelonPrefs.GetBool(c, P + "FollowCameraImported"))
                 ImportFollowCameraConfig();
+
+            SpectatorAutoCamera.Load();
         }
 
         private static string PresetKey(int slot, string field) => P + "Preset" + (slot + 1) + field;
@@ -250,13 +256,14 @@ namespace ExScoringMod
 
         public static void SetMode(int mode)
         {
-            mode = Mathf.Clamp(mode, ModeOff, ModeStatic);
+            mode = Mathf.Clamp(mode, ModeOff, ModeAuto);
             if (mode == Mode) return;
             int old = Mode;
             string c = Config.Category;
 
             EndGrab(false);
             followInitialized = false;
+            SpectatorAutoCamera.Reset();
 
             try
             {
@@ -334,6 +341,9 @@ namespace ExScoringMod
 
             if (Mode == ModeFollow && overridable) ApplyFollow(t);
             else followInitialized = false;
+
+            if (Mode == ModeAuto && overridable) SpectatorAutoCamera.Apply(cam, t);
+            else SpectatorAutoCamera.Reset();
 
             if (Mode == ModeStatic && page && overridable)
             {
@@ -960,7 +970,7 @@ namespace ExScoringMod
                 () => Mode,
                 v => MelonCoroutines.Start(SetModeNextFrame(v)), // SetMode redraws: not inside the slider's own event
                 ModeOff,
-                "Off: the game's own spectator camera. Follow: follows you from behind and beside. Static: a fixed camera you place. Follow and Static switch the game to 3rd person static; Off puts back what you had");
+                "Off: the game's own spectator camera. Follow: follows you from behind and beside. Static: a fixed camera you place. Auto: moves by itself to keep you and the coming targets in view. Follow, Static and Auto switch the game to 3rd person static; Off puts back what you had");
             GameObject fovSlider = prefs != null
                 ? NativeSlider(1, "Field Of View", prefs.SpectatorCamFOV, 0f, 1f, 20f, 120f, "", "N0",
                     "The spectator camera's field of view (the game's own setting)")
@@ -974,6 +984,7 @@ namespace ExScoringMod
 
             if (Mode == ModeFollow) BuildFollowRows();
             else if (Mode == ModeStatic && prefs != null) BuildStaticRows(prefs);
+            else if (Mode == ModeAuto) SpectatorAutoCamera.BuildRows();
         }
 
         private static System.Collections.IEnumerator SetModeNextFrame(int mode)
