@@ -1,5 +1,5 @@
 ﻿using System;
-using MelonLoader;
+using Harmony;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -7,22 +7,36 @@ using UnityEngine.Events;
 namespace ExScoringMod
 {
     /// <summary>
-    /// Two buttons on the Main page's center panel, left and right of Solo, that switch between
-    /// Audica scoring and EX scoring (Config.AudicaType / Config.ExType) and show which one is
-    /// currently active via the button's own SelectedIndicator (lit on the active mode, off on the
-    /// other). Cloned from the panel's native Campaign button so size and style match the
-    /// neighbouring buttons. Created from ReleaseNotesPanel.Setup() (every Main page entry) and
-    /// re-synced from Config.SetScoringType, so changing the scoring type from the options menu
-    /// keeps these in step.
+    /// Audica Mode / EX Mode switch buttons that set Config.AudicaType / Config.ExType and light a
+    /// SelectedIndicator on the active mode's button. There are two pairs:
+    ///
+    /// - Main page: on the center panel, left and right of Solo, cloned from the panel's native
+    ///   Campaign button (lit with Campaign's own SelectedIndicator). Created from
+    ///   ReleaseNotesPanel.Setup() (every Main page entry).
+    /// - Song page: above the per-song leaderboard (menu/ShellPage_Launch/.../ShellPanel_Right),
+    ///   cloned from the launch panel's PracticeToggle (same source as the Take Requests toggle,
+    ///   SongRequestQueueToggle.cs) and lit with the same purple indicator as the Favorite
+    ///   toggle (difficultyIndicatorSource). Parented next to the leaderboard's Friends button
+    ///   (Self as a fallback) so they show and hide with the leaderboard. Created from a Postfix on
+    ///   OnlineLeaderboard.UpdateLeaderboard (every leaderboard refresh). Cloning Campaign there
+    ///   didn't work: it's copied off the hidden Main page and stays invisible.
+    ///
+    /// Both pairs are re-synced from Config.SetScoringType, so changing the scoring type from the
+    /// options menu keeps them in step.
     /// </summary>
     internal static class ModeButtons
     {
         private const string CenterPanelPath = "menu/ShellPage_Main/page/ShellPanel_Center";
         private const string TemplateName = "Campaign";
         private const string IndicatorName = "SelectedIndicator";
+        private const string LaunchPageName = "ShellPage_Launch";
+        private const string LaunchCenterPath = "menu/ShellPage_Launch/page/ShellPanel_Center";
+        private const string PracticeTogglePath = "NoFailPracticeToggle/PracticeToggle";
 
         private const string AudicaButtonName = "ExScoring_AudicaModeButton";
         private const string ExButtonName = "ExScoring_ExModeButton";
+        private const string SongAudicaButtonName = "ExScoring_SongAudicaModeButton";
+        private const string SongExButtonName = "ExScoring_SongExModeButton";
 
         // Same columns/angles as Party/Tutorial and Settings/Quit, on Solo's row.
         private static readonly Vector3 AudicaButtonPos = new Vector3(-8f, 1f, -1.5f);
@@ -31,14 +45,30 @@ namespace ExScoringMod
         private static readonly Vector3 ExButtonRot = new Vector3(0f, 20f, 0f);
         private static readonly Vector3 ButtonScale = new Vector3(2f, 2f, 2f);
 
+        // ── Song page placement (tuned in UnityExplorer, 2026-12-07) ──────────────────────────
+        // Local transform under the leaderboard's Friends button's parent.
+        private static readonly Vector3 SongAudicaButtonPos = new Vector3(-5f, 3f, 0f);
+        private static readonly Vector3 SongExButtonPos = new Vector3(1f, 3f, 0f);
+        private static readonly Vector3 SongButtonScale = new Vector3(1f, 1f, 1f);
+        // Song page indicator, relative to the cloned toggle (same values as Take Requests / Favorite).
+        private static readonly Vector3 SongIndicatorLocalPosition = new Vector3(0f, 0f, -0.005f);
+        private static readonly Vector3 SongIndicatorLocalScale = new Vector3(0.675f, 0.75f, 1f);
+
         private static GameObject audicaButton;
         private static GameObject exButton;
         private static GameObject audicaIndicator;
         private static GameObject exIndicator;
 
+        private static GameObject songAudicaButton;
+        private static GameObject songExButton;
+        private static GameObject songAudicaIndicator;
+        private static GameObject songExIndicator;
+        private static LeaderboardDisplay songPageDisplay;
+        private static int songPageDisplayId;
+
         /// <summary>
-        /// Creates both buttons if they don't already exist, then syncs the indicators. Idempotent -
-        /// safe to call every time the Main page is entered.
+        /// Creates both Main page buttons if they don't already exist, then syncs the indicators.
+        /// Idempotent - safe to call every time the Main page is entered.
         /// </summary>
         public static void Setup()
         {
@@ -62,14 +92,14 @@ namespace ExScoringMod
                 if (audicaButton == null)
                 {
                     audicaButton = CreateButton(template, center.transform, AudicaButtonName, "Audica Mode",
-                        new Action(OnAudicaButtonShot), AudicaButtonPos, AudicaButtonRot);
+                        new Action(OnAudicaButtonShot), AudicaButtonPos, Quaternion.Euler(AudicaButtonRot), ButtonScale);
                     audicaIndicator = FindIndicator(audicaButton);
                 }
 
                 if (exButton == null)
                 {
                     exButton = CreateButton(template, center.transform, ExButtonName, "EX Mode",
-                        new Action(OnExButtonShot), ExButtonPos, ExButtonRot);
+                        new Action(OnExButtonShot), ExButtonPos, Quaternion.Euler(ExButtonRot), ButtonScale);
                     exIndicator = FindIndicator(exButton);
                 }
             }
@@ -78,26 +108,102 @@ namespace ExScoringMod
         }
 
         /// <summary>
-        /// Lights the SelectedIndicator on the active mode's button and turns it off on the other.
+        /// Creates the song page pair on this per-song leaderboard panel if it doesn't have them yet
+        /// (recreated if the panel instance changed, e.g. after a scene change). Ignores the Main
+        /// page Total leaderboard and any panel outside the launch page (post-song results).
+        /// Idempotent - called on every leaderboard refresh.
+        /// </summary>
+        public static void SetupSongPage(LeaderboardDisplay display)
+        {
+            if (display == null || display.totalLeaderboards) return;
+            if (!IsOnLaunchPage(display.transform)) return;
+
+            int displayId = display.GetInstanceID();
+            if (songAudicaButton != null && songExButton != null && songPageDisplayId == displayId)
+            {
+                Refresh();
+                return;
+            }
+
+            Component anchor = display.friendsButton != null ? (Component)display.friendsButton : display.selfButton;
+            if (anchor == null)
+            {
+                DebugLog.Log("ModeButtons: song page leaderboard has no Friends/Self button to place the mode buttons by.");
+                return;
+            }
+
+            Transform anchorT = anchor.transform;
+            Transform parent = anchorT.parent;
+            if (parent == null) return;
+
+            // The PracticeToggle may be inactive (launch panel blanked), so go through its parent
+            // with transform.Find, like SongRequestQueueToggle does.
+            GameObject launchCenter = GameObject.Find(LaunchCenterPath);
+            Transform template = launchCenter != null ? launchCenter.transform.Find(PracticeTogglePath) : null;
+            if (template == null)
+            {
+                DebugLog.Log("ModeButtons: PracticeToggle not found, will retry on the next leaderboard refresh.");
+                return;
+            }
+
+            // Leftovers from a previous creation whose static references were lost, or an old panel.
+            DestroySongPageButtons();
+            Transform stale = parent.Find(SongAudicaButtonName);
+            if (stale != null) GameObject.Destroy(stale.gameObject);
+            stale = parent.Find(SongExButtonName);
+            if (stale != null) GameObject.Destroy(stale.gameObject);
+
+            Quaternion rot = anchorT.localRotation;
+
+            songAudicaButton = CreateButton(template, parent, SongAudicaButtonName, "Audica Mode",
+                new Action(OnAudicaButtonShot), SongAudicaButtonPos, rot, SongButtonScale);
+            songExButton = CreateButton(template, parent, SongExButtonName, "EX Mode",
+                new Action(OnExButtonShot), SongExButtonPos, rot, SongButtonScale);
+
+            songAudicaIndicator = ReplaceIndicator(songAudicaButton);
+            songExIndicator = ReplaceIndicator(songExButton);
+
+            songPageDisplay = display;
+            songPageDisplayId = displayId;
+
+            DebugLog.Log("ModeButtons: song page buttons cloned from '" + template.name + "' under '" + parent.name +
+                         "', indicator source " + (ExScoring.difficultyIndicatorSource != null ? "found" : "MISSING"));
+
+            Refresh();
+        }
+
+        /// <summary>
+        /// Lights the SelectedIndicator on the active mode's buttons and turns it off on the others.
         /// No-op for any button not yet created. Call whenever the scoring type changes.
         /// </summary>
         public static void Refresh()
         {
-            if (audicaIndicator != null) audicaIndicator.SetActive(!Config.ExType);
-            if (exIndicator != null) exIndicator.SetActive(Config.ExType);
+            bool ex = Config.ExType;
+            if (audicaIndicator != null) audicaIndicator.SetActive(!ex);
+            if (exIndicator != null) exIndicator.SetActive(ex);
+            if (songAudicaIndicator != null) songAudicaIndicator.SetActive(!ex);
+            if (songExIndicator != null) songExIndicator.SetActive(ex);
         }
 
         private static GameObject CreateButton(Transform template, Transform parent, string name, string label,
-                                               Action listener, Vector3 localPosition, Vector3 localRotation)
+                                               Action listener, Vector3 localPosition, Quaternion localRotation,
+                                               Vector3 localScale)
         {
             GameObject button = GameObject.Instantiate(template.gameObject, parent);
             button.name = name;
+            // Active before configuring (the PracticeToggle is inactive while the launch panel is
+            // blank), so Awake/OnEnable run first and can't undo the setup below.
+            button.SetActive(true);
 
             Localizer localizer = button.GetComponentInChildren<Localizer>(true);
             if (localizer != null) GameObject.Destroy(localizer);
 
             TextMeshPro text = button.GetComponentInChildren<TextMeshPro>(true);
-            if (text != null) text.text = label;
+            if (text != null)
+            {
+                text.text = label;
+                text.alpha = 1f; // Campaign's label is dimmed while in an online lobby (OnlinePlayButton.cs)
+            }
 
             GunButton gb = button.GetComponentInChildren<GunButton>(true);
             if (gb != null)
@@ -108,17 +214,17 @@ namespace ExScoringMod
                 gb.doParticles = false;
                 gb.onHitEvent = new UnityEvent();
                 gb.onHitEvent.AddListener(listener);
+                gb.SetInteractable(true); // Campaign isn't shootable while in an online lobby
             }
             else
             {
                 DebugLog.Log("ModeButtons: no GunButton found on " + name);
             }
 
-            // Set absolutely rather than via Rotate(), since the template's own rotation is copied.
+            // Set absolutely, since the template's own transform is copied.
             button.transform.localPosition = localPosition;
-            button.transform.localEulerAngles = localRotation;
-            button.transform.localScale = ButtonScale;
-            button.SetActive(true);
+            button.transform.localRotation = localRotation;
+            button.transform.localScale = localScale;
 
             return button;
         }
@@ -133,6 +239,54 @@ namespace ExScoringMod
             }
 
             return indicator.gameObject;
+        }
+
+        /// <summary>
+        /// Removes the clone's own SelectedIndicator (if any) and adds the Favorite toggle's purple
+        /// indicator in its place. Returns it inactive; Refresh() lights it.
+        /// </summary>
+        private static GameObject ReplaceIndicator(GameObject button)
+        {
+            Transform existing = button.transform.Find(IndicatorName);
+            if (existing != null)
+            {
+                existing.gameObject.SetActive(false);
+                GameObject.Destroy(existing.gameObject);
+            }
+
+            GameObject source = ExScoring.difficultyIndicatorSource;
+            if (source == null) return null;
+
+            GameObject indicator = GameObject.Instantiate(source, button.transform);
+            indicator.name = IndicatorName;
+            indicator.transform.localPosition = SongIndicatorLocalPosition;
+            indicator.transform.localRotation = Quaternion.identity;
+            indicator.transform.localScale = SongIndicatorLocalScale;
+
+            MeshRenderer renderer = indicator.GetComponent<MeshRenderer>();
+            if (renderer != null) renderer.material.color = ExScoring.IndicatorPurple;
+
+            indicator.SetActive(false);
+            return indicator;
+        }
+
+        private static bool IsOnLaunchPage(Transform t)
+        {
+            for (Transform p = t; p != null; p = p.parent)
+                if (p.name == LaunchPageName) return true;
+            return false;
+        }
+
+        private static void DestroySongPageButtons()
+        {
+            if (songAudicaButton != null) GameObject.Destroy(songAudicaButton);
+            if (songExButton != null) GameObject.Destroy(songExButton);
+            songAudicaButton = null;
+            songExButton = null;
+            songAudicaIndicator = null;
+            songExIndicator = null;
+            songPageDisplay = null;
+            songPageDisplayId = 0;
         }
 
         private static void OnAudicaButtonShot()
@@ -156,6 +310,7 @@ namespace ExScoringMod
 
             Config.SetScoringType(ex); // also calls Refresh()
             RefreshTotalLeaderboard(ex);
+            RefreshSongPage(ex);
         }
 
         /// <summary>
@@ -193,6 +348,72 @@ namespace ExScoringMod
             }
 
             DebugLog.Log("[ExScoring] ModeButtons: no Total LeaderboardDisplay among " + displays.Length + " found, skipping leaderboard refresh.");
+        }
+
+        /// <summary>
+        /// Reloads what the song page shows for the selected song in the newly selected mode. No-op
+        /// when the song page leaderboard isn't on screen.
+        /// - Leaderboard: to Audica, native ViewTop() (same as the difficulty buttons). To EX, the
+        ///   UpdateLeaderboard patch is run directly on the panel's current tab, for the same reason
+        ///   as the Total leaderboard above (ViewTop() can re-show native's cached rows without
+        ///   reaching the patch).
+        /// - Top scores and play history: the SongInfoPanel is switched off and on, so its OnEnable
+        ///   reruns. Native rebuilds Audica history and top scores, and the PlayHistoryUI /
+        ///   TopScoreUI patches fill in or tear down the EX versions.
+        /// Song rows, leaderboard buttons and the EX Rank sort are already handled by
+        /// Config.SetScoringType and FolderRowManager.
+        /// </summary>
+        private static void RefreshSongPage(bool ex)
+        {
+            LeaderboardDisplay display = songPageDisplay;
+            if (display == null || !display.gameObject.activeInHierarchy) return;
+
+            if (ex)
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: refreshing song page leaderboard via the EX UpdateLeaderboard path.");
+                try
+                {
+                    ExScoring.OnlineLeaderboardUpdateLeaderboardPatch.Prefix(null, display,
+                        OnlineLeaderboard.GetCurrentSongLeaderboardID(), display.mode);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("[ExScoring] ModeButtons: EX song leaderboard refresh failed: " + e);
+                }
+            }
+            else
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: refreshing song page leaderboard via ViewTop().");
+                display.ViewTop();
+            }
+
+            SongInfoPanel songInfoPanel = UnityEngine.Object.FindObjectOfType<SongInfoPanel>();
+            if (songInfoPanel != null && songInfoPanel.gameObject.activeInHierarchy)
+            {
+                DebugLog.Log("[ExScoring] ModeButtons: re-enabling SongInfoPanel to rebuild top scores and history.");
+                songInfoPanel.gameObject.SetActive(false);
+                songInfoPanel.gameObject.SetActive(true);
+            }
+        }
+
+        /// <summary>
+        /// Every leaderboard refresh: makes sure the per-song panel on the launch page has its mode
+        /// buttons. A Postfix runs even when the EX Prefix in ExLeaderboardDisplay.cs skips native.
+        /// </summary>
+        [HarmonyPatch(typeof(OnlineLeaderboard), "UpdateLeaderboard")]
+        private static class SongPageModeButtonsPatch
+        {
+            private static void Postfix(LeaderboardDisplay display)
+            {
+                try
+                {
+                    SetupSongPage(display);
+                }
+                catch (Exception e)
+                {
+                    DebugLog.Log("ModeButtons: SetupSongPage failed: " + e);
+                }
+            }
         }
     }
 }
