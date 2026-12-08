@@ -531,6 +531,8 @@ namespace ExScoringMod
             // Custom arenas (ex Arena Loader's "Customize Arena" page): last arena on launch, bloom, skybox.
             new OptionsCategory(Arenas.OptionsCategoryId, "Arena", () => Arenas.BuildOptions()),
 
+            new OptionsCategory(Authorable.AuthorableConfig.CategoryId, "Authorable Modifiers", Authorable.AuthorableConfig.BuildPage),
+
             new OptionsCategory(ColorsCategoryId, "Colors", () =>
             {
                 colorSettingRows.Clear();

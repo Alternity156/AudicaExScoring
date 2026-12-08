@@ -53,6 +53,8 @@ namespace ExScoringMod
             {
                 if (category == null || string.IsNullOrEmpty(category.Identifier)) continue;
                 if (category.Identifier.StartsWith(ExCategoryPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                // The old AuthorableModifiers.dll is switched off (built into EX: Options > Authorable Modifiers).
+                if (Authorable.AuthorableModifiersBlocker.Blocked && category.Identifier == "AuthorableModifiers") continue;
                 if (!HasRows(category)) continue;
 
                 MelonPreferences_Category captured = category;

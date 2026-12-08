@@ -70,6 +70,9 @@ namespace ExScoringMod
 
             private static TextMeshProUGUI scoreLabel, scoreText, streakText, highscoreText;
             private static TextMeshProUGUI songText, mapperText, difficultyText;
+
+            // Authorable Modifiers' OverlaySetter: replaces the song / mapper line for this play.
+            private static string songInfoOverride, mapperInfoOverride;
             private static TextMeshProUGUI aimAssistText, modsText;
             private static TextMeshProUGUI statsText;
 
@@ -691,6 +694,26 @@ namespace ExScoringMod
                 }
             }
 
+            /// <summary>
+            /// Authorable Modifiers' OverlaySetter: shows <paramref name="song"/> / <paramref name="mapper"/>
+            /// instead of the song's own line (an empty one keeps the song's). Kept until
+            /// ClearSongInfoOverride (the modifiers are reset).
+            /// </summary>
+            public static void SetSongInfoOverride(string song, string mapper)
+            {
+                if (!string.IsNullOrEmpty(song)) songInfoOverride = song;
+                if (!string.IsNullOrEmpty(mapper)) mapperInfoOverride = mapper;
+                if (songText != null && !string.IsNullOrEmpty(songInfoOverride)) songText.text = songInfoOverride;
+                if (mapperText != null && !string.IsNullOrEmpty(mapperInfoOverride)) mapperText.text = mapperInfoOverride;
+            }
+
+            /// <summary>Back to the song's own line, from the next refresh (the next song start).</summary>
+            public static void ClearSongInfoOverride()
+            {
+                songInfoOverride = null;
+                mapperInfoOverride = null;
+            }
+
             private static void RefreshSongInfo()
             {
                 SongList.SongData data = null;
@@ -707,6 +730,9 @@ namespace ExScoringMod
                     songText.text = "";
                     mapperText.text = "";
                 }
+
+                if (!string.IsNullOrEmpty(songInfoOverride)) songText.text = songInfoOverride;
+                if (!string.IsNullOrEmpty(mapperInfoOverride)) mapperText.text = mapperInfoOverride;
 
                 try
                 {

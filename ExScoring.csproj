@@ -216,6 +216,12 @@
     <Compile Include="src\AudicaExStatus.cs" />
     <Compile Include="src\AudioNormalizer.cs" />
     <Compile Include="src\AuthorableBridge.cs" />
+    <Compile Include="src\AuthorableDecoder.cs" />
+    <Compile Include="src\AuthorableHooks.cs" />
+    <Compile Include="src\AuthorableModifiers.cs" />
+    <Compile Include="src\AuthorableModifiersBlocker.cs" />
+    <Compile Include="src\AuthorableModifierTypes.cs" />
+    <Compile Include="src\AuthorableOptions.cs" />
     <Compile Include="src\AutoRestart.cs" />
     <Compile Include="src\AvatarPreview.cs" />
     <Compile Include="src\Badges.cs" />

@@ -115,12 +115,14 @@ namespace ExScoringMod
             LobbySongList.Init();
             MpSongChangeSound.Init();
 
-            // Check if AuthorableModifiers is installed
+            // Authorable Modifiers are built in (Options > Authorable Modifiers, off by default).
+            // The standalone AuthorableModifiers.dll, if still installed, is switched off.
+            Authorable.AuthorableModifiers.Init();
             if (MelonHandler.Mods.Any(it => it.Assembly.GetName().Name == "AuthorableModifiers"))
             {
                 authorableInstalled = true;
                 DebugLog.Log("AuthorableModifiers detected");
-                AuthorableBridge.Init();
+                Authorable.AuthorableModifiersBlocker.Apply();
             }
 
             // Check if ModSettings is installed
@@ -649,6 +651,7 @@ namespace ExScoringMod
             FolderEditMode.Update(); // keeps the launch page hidden behind the Edit Custom Folders panel
             ScoreOverlay.Tick(); // desktop score overlay fade, texts and shot fade-outs
             Arenas.Tick(); // switches to the last custom arena once the menu is up after launch
+            Authorable.AuthorableModifiers.Tick(); // runs the song's Authorable Modifiers that are due
 
             // Safety net: never let the search keyboard stay up during a song, even if it was
             // reopened mid-launch or the launch skipped MenuState.SetState.

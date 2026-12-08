@@ -102,6 +102,7 @@ namespace ExScoringMod
         /// (MpGameplay) to decide whether "finished" carries this run's clientRunId.
         /// A run that failed during an online match never uploads, even though no-fail
         /// made the game treat it as completed (ApiContract.md Section 19.5).
+        /// A run an Authorable Modifier slowed below 100% never uploads either.
         /// </summary>
         internal static bool WillSubmitRun(bool failed)
         {
@@ -118,6 +119,11 @@ namespace ExScoringMod
             if (MpGameplay.ShouldSuppressUpload(currentRunId))
             {
                 DebugLog.Log($"[ExScoring] Not uploading run {currentRunId}: it failed during an online match.");
+                return false;
+            }
+            if (Authorable.AuthorableModifiers.SlowedThisRun)
+            {
+                DebugLog.Log($"[ExScoring] Not uploading run {currentRunId}: an Authorable Modifier slowed the song below 100%.");
                 return false;
             }
             return true;
