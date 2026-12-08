@@ -137,7 +137,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(RestoreLastArena), true, "Loads the last arena picked in Options when the game starts (campaign arenas aren't remembered)");
             MelonPrefs.RegisterString(Category, nameof(LastArena), "", "Last arena picked in Options");
             MelonPrefs.RegisterFloat(Category, nameof(BloomAmount), 0.5f, "Glow/bloom on custom arenas [0,3,0.1,0.5]");
-            MelonPrefs.RegisterBool(Category, nameof(KeepMenuWhileLoading), false, "Keeps the menu, avatar and guns showing while an arena loads; only the arena fades out and stays hidden (no headset fade to black)");
+            MelonPrefs.RegisterBool(Category, nameof(KeepMenuWhileLoading), true, "Keeps the menu, avatar and guns showing while an arena loads; only the arena fades out and stays hidden (no headset fade to black)");
             RestoreLastArena = MelonPrefs.GetBool(Category, nameof(RestoreLastArena));
             KeepMenuWhileLoading = MelonPrefs.GetBool(Category, nameof(KeepMenuWhileLoading));
             LastArena = MelonPrefs.GetString(Category, nameof(LastArena)) ?? "";

@@ -11,18 +11,19 @@ namespace ExScoringMod
 {
     public partial class ExScoring : MelonMod
     {
-        // Original fix colour for either-hand targets when the melee colour override is off.
-        private static readonly Color defaultEitherHandColor = new Color(1f, 1f, 1f);
+        // KataConfig.eitherHandColor while the melee override is off (the value the game had before),
+        // so nothing that reads it from the melee side changes.
+        private static readonly Color defaultKataEitherHandColor = new Color(1f, 1f, 1f);
 
         /// <summary>
-        /// While the colour picker is previewing a melee (either-hand) colour, this overrides the saved
-        /// Config.EitherHandColor. Null = use the saved colour. Only has an effect when
-        /// Config.OverrideMeleeColor is on.
+        /// While the colour picker is previewing an either-hand colour, this overrides the saved
+        /// Config.EitherHandColor. Null = use the saved colour.
         /// </summary>
         internal static Color? EitherHandColorOverride;
 
-        private static Color eitherHandColor =>
-            Config.OverrideMeleeColor ? (EitherHandColorOverride ?? Config.EitherHandColor) : defaultEitherHandColor;
+        // Shootable either-hand targets always use the chosen colour; the melee override only decides
+        // whether melee either targets (material, trails, KataConfig) follow it too.
+        private static Color eitherHandColor => EitherHandColorOverride ?? Config.EitherHandColor;
 
         // Melee override bookkeeping: a backup of the vanilla either melee material (taken before we ever
         // modify it), so turning the override off restores it exactly.
@@ -30,8 +31,8 @@ namespace ExScoringMod
         private static IntPtr meleeEitherBackupSource = IntPtr.Zero;
         private static bool meleeEitherOverridden;
 
-        // KataConfig.eitherHandColor: melee colour while the override is on, default white otherwise
-        // (the game tints either targets — incl. the melee sphere — from it).
+        // KataConfig.eitherHandColor: the either colour while the melee override is on, default white
+        // otherwise (the game may tint the melee sphere from it, so it only changes with the override).
 
         private static void ApplyEitherHandColor(Material mat)
         {
@@ -133,8 +134,7 @@ namespace ExScoringMod
         private static void ApplyKataEitherColor()
         {
             if (KataConfig.I == null) return;
-            // eitherHandColor already resolves to the melee colour (override on) or white (override off).
-            KataConfig.I.eitherHandColor = eitherHandColor;
+            KataConfig.I.eitherHandColor = Config.OverrideMeleeColor ? eitherHandColor : defaultKataEitherHandColor;
         }
 
         // ══════════════════════════════════════════════════════════════════════════════════════

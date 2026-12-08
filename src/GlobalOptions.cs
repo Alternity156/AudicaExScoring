@@ -187,7 +187,7 @@ namespace ExScoringMod
             if (setter != null) setter.SetColors(DefaultLeftHandColor, DefaultRightHandColor, false);
 
             ExScoring.EitherHandColorOverride = null;
-            Config.UpdateEitherHandColor(Color.white);
+            Config.UpdateEitherHandColor(ColorPickerPopup.DefaultEitherHandColor);
             Config.UpdateOverrideMeleeColor(false);
             ExScoring.RefreshEitherHandColors();
 
@@ -553,15 +553,15 @@ namespace ExScoringMod
                 eitherHandColorRow = OptionsMenuClone.CreateToggle(0, "Either Hand",
                     () => true,
                     v => OpenEitherHandColorPicker(),
-                    "Opens the color picker for either-hand targets (melee included). Only applied in-game when Override Either Hand Color is on");
-                var overrideEitherToggle = OptionsMenuClone.CreateToggle(1, "Override Either Hand Color",
+                    "Opens the color picker for either-hand targets. Melee targets only use it when Override Melee Color is on");
+                var overrideEitherToggle = OptionsMenuClone.CreateToggle(1, "Override Melee Color",
                     () => Config.OverrideMeleeColor,
                     v => { Config.UpdateOverrideMeleeColor(v); ExScoring.RefreshEitherHandColors(); },
-                    "Applies the either hand color to all either-hand targets, melee included. Off = default look");
+                    "Also applies the either hand color to either-hand melee targets. Off = default melee look");
                 OptionsMenuClone.AddRow(eitherHandColorRow, overrideEitherToggle);
 
                 OptionsMenuClone.AddRow(OptionsMenuClone.CreateButton(0, "Reset Targets", ResetTargetColors,
-                    "Restores the default left/right hand colours, white either hand colour, and turns the override off"));
+                    "Restores the default left/right hand colours, grey either hand colour, and turns the melee override off"));
 
                 RefreshHandColorRows();
 

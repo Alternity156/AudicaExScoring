@@ -107,13 +107,14 @@ namespace ExScoringMod
         public static float SearchKeyboardTilt;
 
         public static string colorsHeader = "[Header]Colors";
-        // Either-hand target colour. Applied by EitherHandFix when OverrideMeleeColor is on.
+        // Either-hand target colour. EitherHandFix always applies it to shootable either-hand targets;
+        // melee either targets only get it when OverrideMeleeColor is on.
         public static float EitherHandColorR;
         public static float EitherHandColorG;
         public static float EitherHandColorB;
         public static Color EitherHandColor => new Color(EitherHandColorR, EitherHandColorG, EitherHandColorB, 1f);
-        // When false, either-hand targets keep the original EitherHandFix look (white) and the melee
-        // material stays vanilla. When true, all either-hand targets (incl. melee) use EitherHandColor.
+        // When false, the either melee material and trails stay vanilla. When true, either-hand melee
+        // targets use EitherHandColor too.
         public static bool OverrideMeleeColor;
 
         public static string leaderboardHeader = "[Header]Leaderboard";
@@ -189,7 +190,7 @@ namespace ExScoringMod
 
             MelonPrefs.RegisterBool(Category, nameof(SafeSongListReload), true, "Disables menu buttons while the song list is reloading");
 
-            MelonPrefs.RegisterBool(Category, nameof(DisableMineSounds), false, "Disables mine sounds");
+            MelonPrefs.RegisterBool(Category, nameof(DisableMineSounds), true, "Disables mine sounds");
             MelonPrefs.RegisterBool(Category, nameof(NoFailFailSound), true, "Plays the mine sound when health reaches zero but the run keeps going (No Fail, marathon No Fail, online matches)");
 
             MelonPrefs.RegisterFloat(Category, nameof(TimingWindow), 1f, "Sets the timing window [0,1,0.05,1] {P}");
@@ -209,15 +210,15 @@ namespace ExScoringMod
             MelonPrefs.RegisterInt(Category, nameof(ChainLineColorMode), 0, "Chain line color: 0 = Default (Black), 1 = Hand Color");
             MelonPrefs.RegisterFloat(Category, nameof(ArrowWidth), 0.5f, "Sets the chain arrow width [0.1,1,0.05,0.5] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ArrowLength), 0.25f, "Sets the chain arrow length [0.05,1,0.05,0.25] {P}");
-            MelonPrefs.RegisterInt(Category, nameof(ChainArrowStyle), 0, "Chain arrow style: 0 = Line (arrow on the chain line), 1 = Kite (chain nodes shaped as kite arrows), 2 = Triangle (chain nodes shaped as triangles)");
+            MelonPrefs.RegisterInt(Category, nameof(ChainArrowStyle), 2, "Chain arrow style: 0 = Line (arrow on the chain line), 1 = Kite (chain nodes shaped as kite arrows), 2 = Triangle (chain nodes shaped as triangles)");
             MelonPrefs.RegisterFloat(Category, nameof(NodeArrowLength), 1.9f, "Kite / Triangle styles: how long the arrow tip of a chain node is [1.2,3,0.05,1.9] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ChainArrowMinPitchDistance), 0.2f, "Minimum pitch-grid distance between chain nodes for an arrow to be drawn [0,2,0.05,0.2] {G}");
             MelonPrefs.RegisterInt(Category, nameof(ChainArrowMaxSimultaneous), 50, "Max chain arrows shown at once before thinning kicks in [10,300,5,50] {G}");
             MelonPrefs.RegisterInt(Category, nameof(ChainSustainLook), 0, "Chain sustain look: 0 = Sustain Target, 1 = Chain Node + Ring");
 
             MelonPrefs.RegisterString(Category, nameof(particleKillerHeader), "", "[Header]Particle Killer");
-            MelonPrefs.RegisterBool(Category, nameof(ParticleKillerEnabled), true, "Enables the mod.");
-            MelonPrefs.RegisterBool(Category, nameof(ParticleKillerKillCPUParticles), true, "Disables a small puff of particles.");
+            MelonPrefs.RegisterBool(Category, nameof(ParticleKillerEnabled), false, "Enables the mod.");
+            MelonPrefs.RegisterBool(Category, nameof(ParticleKillerKillCPUParticles), false, "Disables a small puff of particles.");
             MelonPrefs.RegisterInt(Category, nameof(ParticleKillerParticleCount), 0, "Amount of GPU particles per shot. [0,50000,1000,0] {G}");
 
             MelonPrefs.RegisterString(Category, nameof(exVisualsHeader), "", "[Header]EX Visuals");
@@ -243,9 +244,9 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(GoldCommunityMapSongs), true, "Gives songs that have community maps the gold song list button (the early-access contest look)");
             MelonPrefs.RegisterBool(Category, nameof(OptionsBackToSongList), true, "Inside a song list folder (playlists, Options, campaigns, folder editing), the bottom Back button goes back one level instead of going to the main menu");
             MelonPrefs.RegisterBool(Category, nameof(PracticeModeMinimizeButtonEnabled), true, "Adds a button in practice mode to minimize its panel");
-            MelonPrefs.RegisterInt(Category, nameof(RandomSongScope), 0, "Random Song source: 0 = Folder Songs, 1 = All Songs");
+            MelonPrefs.RegisterInt(Category, nameof(RandomSongScope), 1, "Random Song source: 0 = Folder Songs, 1 = All Songs");
             MelonPrefs.RegisterString(Category, nameof(StartingSort), "Default", "Song list sort used when the game starts: Default, AToZ, ZToA, MostStars, LeastStars, MostPlayed, LeastPlayed, MostRecent, Artist, Mapper, DateAdded, ExRank (EX scoring only)");
-            MelonPrefs.RegisterInt(Category, nameof(MenuMusic), 0, "Menu music: 0 = follows the environment, 1..5 = always that environment's music, 6 = the tutorial song, 7 = a random song from your library");
+            MelonPrefs.RegisterInt(Category, nameof(MenuMusic), 7, "Menu music: 0 = follows the environment, 1..5 = always that environment's music, 6 = the tutorial song, 7 = a random song from your library");
             MelonPrefs.RegisterFloat(Category, nameof(MenuMusicVolume), 100f, "Menu music volume in %, relative to the Music Level (song previews aren't affected) [0,100,5,100]");
             MelonPrefs.RegisterFloat(Category, nameof(SongPreviewVolume), 100f, "Song list preview volume in %, relative to the Music Level (lobby previews aren't affected) [0,100,5,100]");
             MelonPrefs.RegisterBool(Category, nameof(NormalizeSongVolume), true, "Plays every song at the same loudness. Official songs are pre-measured, custom songs are measured once in the background and remembered");
@@ -265,7 +266,7 @@ namespace ExScoringMod
             MelonPrefs.RegisterBool(Category, nameof(ShowServerCampaigns), true, "Shows the custom campaigns hosted on AudicaEX in the campaign list (download and update them there) and the campaign rankings on the main menu Total leaderboard");
 
             MelonPrefs.RegisterString(Category, nameof(scoringHeader), "", "[Header]Scoring");
-            MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSize), 100f, "Sets the EX score popup size [10,100,5,100] {P}");
+            MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSize), 70f, "Sets the EX score popup size [10,100,5,70] {P}");
             MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupOpacity), 100f, "Sets the EX score popup opacity [0,100,5,100] {P}");
             MelonPrefs.RegisterBool(Category, nameof(ExScorePopupAbbreviated), false, "Shortens EX score popup judgements to abbreviations (e.g. Impeccable Timing = IT, Good Aim = GA)");
             MelonPrefs.RegisterFloat(Category, nameof(ExScorePopupSustainOffset), ExScorePopupSustainOffsetDefault, "How far below a held sustain its EX timing/aim popup shows [0,6,0.25,2.17] {P}");
@@ -277,10 +278,10 @@ namespace ExScoringMod
             MelonPrefs.RegisterFloat(Category, nameof(SearchKeyboardTilt), 30f, "Sets the search keyboard tilt angle [0,90,1,30] {P}");
 
             MelonPrefs.RegisterString(Category, nameof(colorsHeader), "", "[Header]Colors");
-            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorR), 1f, "Either hand target color, red [0,1,0.01,1] {P}");
-            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorG), 1f, "Either hand target color, green [0,1,0.01,1] {P}");
-            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorB), 1f, "Either hand target color, blue [0,1,0.01,1] {P}");
-            MelonPrefs.RegisterBool(Category, nameof(OverrideMeleeColor), false, "Applies the either hand color above to all either-hand targets (including melee). Off = default look");
+            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorR), 0.7f, "Either hand target color, red [0,1,0.01,0.7] {P}");
+            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorG), 0.7f, "Either hand target color, green [0,1,0.01,0.7] {P}");
+            MelonPrefs.RegisterFloat(Category, nameof(EitherHandColorB), 0.7f, "Either hand target color, blue [0,1,0.01,0.7] {P}");
+            MelonPrefs.RegisterBool(Category, nameof(OverrideMeleeColor), false, "Also applies the either hand color above to either-hand melee targets. Off = default melee look");
 
             MelonPrefs.RegisterString(Category, nameof(leaderboardHeader), "", "[Header]Leaderboard");
             MelonPrefs.RegisterString(Category, nameof(ApiKey), "", "API key for the online leaderboard (paste from the website)");

@@ -44,7 +44,7 @@ namespace ExScoringMod
         // ── Defaults (Audica's native gun colours) ─────────────────────────────────────────────
         public static readonly Color DefaultLeftHandColor = new Color(0f, 0.665f, 1f, 1f);
         public static readonly Color DefaultRightHandColor = new Color(1f, 0.467f, 0f, 1f);
-        public static readonly Color DefaultEitherHandColor = Color.white;
+        public static readonly Color DefaultEitherHandColor = new Color(0.7f, 0.7f, 0.7f, 1f);
 
         // ── Prefab geometry (from the UnityExplorer dump of ColorSelector) ─────────────────────
         // Quad child: localPosition (-0.04, -0.88, -0.01), localScale (17.27, 3.33, 1).
