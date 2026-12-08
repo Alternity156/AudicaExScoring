@@ -109,6 +109,8 @@ This mod uses code or concepts from other mods and software such as:
 [SteamFrame](https://github.com/Alternity156/SteamFrame) (Full mod support, integrated as "Graphics Options")
 
 [ModSettings](https://github.com/Alternity156/SteamFrame) (Full mod support)
+
+[AuthorableModifiers](https://github.com/Contiinuum/AuthorableModifiers) (Full mod support)
  
 ## AI Disclosure
 AI was used in the making of this mod.
