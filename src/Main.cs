@@ -133,6 +133,11 @@ namespace ExScoringMod
                 ModSettingsBlocker.Apply();
             }
 
+            // Twitch chat: fixes the in-game chat dropping messages (TwitchChatter ring-buffer bug) and,
+            // when TwitchConnectorMod is installed, repairs its read loop and shows its messages in the
+            // in-game chat. Early, so the connector is patched before it starts its IRC threads.
+            TwitchChatFix.Init();
+
             // Check if SongRequest (Silzoid's optional mod) is installed.
             // When present: enable the Song Requests folder + relocated controls (later phases),
             // and suppress SongRequest's own song-list UI now.
@@ -631,6 +636,7 @@ namespace ExScoringMod
             if (SongRequestHistoryStore.ConsumeDirty())
                 FolderRowManager.RefreshList();
 
+            TwitchChatFix.Tick(); // the streamer's own lines sent through TwitchConnectorMod, into the in-game chat
             TrippyMenu.Tick();
             TickGradeVisualAnimation();
             MpSession.Tick();

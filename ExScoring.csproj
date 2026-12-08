@@ -383,6 +383,8 @@
     <Compile Include="src\TimingGraph.cs" />
     <Compile Include="src\TopScoreUI.cs" />
     <Compile Include="src\TrippyMenu.cs" />
+    <Compile Include="src\TwitchChatFix.cs" />
+    <Compile Include="src\TwitchConnectorRepair.cs" />
     <Compile Include="src\UI.cs" />
     <Compile Include="src\UserSettingsSync.cs" />
     <Compile Include="src\Utils.cs" />
