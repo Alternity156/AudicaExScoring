@@ -660,6 +660,7 @@ namespace ExScoringMod
         public override void OnLateUpdate()
         {
             RigJumpWatcher.LateTick(); // first: undo a shove of OVRPlayerController before anything reads the rig
+            SpectatorCamera.LateTick(); // Camera Override (Follow / Auto / Static grab): after the native SpectatorCam.Update, even when it threw
             TargetHitWatcher.LateTick(); // this frame's target hits (no Target.OnHit patch), before MpPresence flushes spectator events
             MpPresence.LateTick();
             MpSeatPicker.LateTick(); // this frame's shots, after every Gun.Update drew its beam

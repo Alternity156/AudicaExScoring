@@ -18,10 +18,17 @@ namespace ExScoringMod
     ///  - Off: the game's own spectator camera, untouched.
     ///  - Follow: AudicaFollowCamera by Continuum, ported. It sits behind and beside the headset,
     ///    follows its yaw at a fixed height, and is smoothed over time (frame-rate independent).
-    ///    Written in a SpectatorCam.Update Postfix from our own smoothed pose, so the native
-    ///    static-camera easing never leaks in.
+    ///    Written from LateTick (ExScoring.OnLateUpdate, after every Update) from our own smoothed
+    ///    pose, so the native static-camera easing never leaks in.
     ///  - Auto: SpectatorAutoCamera. Moves by itself to keep the player and the coming targets in
-    ///    view, re-framing on the song's bar lines. Written in the same Postfix as Follow.
+    ///    view, re-framing on the song's bar lines. Written from LateTick, like Follow.
+    ///
+    /// Why LateTick and not a SpectatorCam.Update Postfix (2026-12-08): when the native Update
+    /// throws, Harmony skips the Postfix, so every override stopped and the native static pose
+    /// (written before the throw points) showed instead. Seen on a player's machine: an NRE every
+    /// frame from song launch. LateTick only runs on frames where the native Update ran (Prefix
+    /// stamps the frame); its Postfix clears a flag, so a flag still set in LateTick means it threw,
+    /// and the native references it uses are logged once per menu state (LogNativeFailure).
     ///  - Static: the game's own 3rd person static camera, which already reads SpectatorCamX/Y/Z/
     ///    Pitch/Yaw/Roll every frame (Y + 1). This page edits those prefs: sliders, a grip-grab of
     ///    the game's camera model (thirdPersonCameraVisualization, it has a collider), and 3 preset
@@ -194,6 +201,14 @@ namespace ExScoringMod
         private static SpectatorCam spectator;
         private static float nextSpectatorLookup;
 
+        // Native SpectatorCam.Update watch: Prefix sets both, Postfix (skipped when it throws) clears the flag.
+        private static int nativeUpdateFrame = -1;
+        private static bool nativeUpdateRunning;
+        private static int nativeFailedFrames;
+        private static float nativeFailStart;
+        private static bool nativeFailureLogged;
+        private static MenuState.State nativeDiagState;
+
         private static bool followInitialized;
         private static Vector3 followPos;
         private static Quaternion followRot = Quaternion.identity;
@@ -311,21 +326,138 @@ namespace ExScoringMod
             GlobalOptions.RedrawIfShowing(CategoryId); // the rows depend on the mode
         }
 
-        // ── SpectatorCam.Update Postfix ──────────────────────────────────────
+        // ── SpectatorCam.Update watch + LateTick ─────────────────────────────
 
         [HarmonyPatch(typeof(SpectatorCam), "Update")]
         private static class SpectatorCamUpdatePatch
         {
-            private static void Postfix(SpectatorCam __instance)
+            private static void Prefix(SpectatorCam __instance)
             {
-                try
+                spectator = __instance;
+                nativeUpdateFrame = Time.frameCount;
+                nativeUpdateRunning = true;
+            }
+
+            // Not run when the native Update throws.
+            private static void Postfix()
+            {
+                nativeUpdateRunning = false;
+            }
+        }
+
+        /// <summary>
+        /// From ExScoring.OnLateUpdate, every frame. The overrides go on top of what the native Update
+        /// wrote this frame, whether or not it finished. Nothing on frames it didn't run (spectator
+        /// cam off or inactive), as with the old Postfix.
+        /// </summary>
+        public static void LateTick()
+        {
+            if (nativeUpdateFrame != Time.frameCount) return;
+            SpectatorCam cam = spectator;
+            if (cam == null) return;
+
+            try
+            {
+                WatchNativeUpdate(cam);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Log("[SpectatorCamera] native update check failed: " + ex.Message);
+            }
+
+            try
+            {
+                OnSpectatorUpdate(cam);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Log("[SpectatorCamera] update failed: " + ex.Message);
+            }
+        }
+
+        private static void WatchNativeUpdate(SpectatorCam cam)
+        {
+            bool failed = nativeUpdateRunning;
+            nativeUpdateRunning = false;
+
+            MenuState.State state = ExScoring.menuState;
+            if (state != nativeDiagState)
+            {
+                nativeDiagState = state;
+                nativeFailureLogged = false;
+            }
+
+            if (failed)
+            {
+                if (nativeFailedFrames == 0) nativeFailStart = Time.unscaledTime;
+                nativeFailedFrames++;
+                if (!nativeFailureLogged)
                 {
-                    OnSpectatorUpdate(__instance);
+                    nativeFailureLogged = true;
+                    LogNativeFailure(cam, state);
                 }
-                catch (Exception ex)
-                {
-                    DebugLog.Log("[SpectatorCamera] update failed: " + ex.Message);
-                }
+            }
+            else if (nativeFailedFrames > 0)
+            {
+                MelonLogger.Log($"[SpectatorCamera] the game's SpectatorCam.Update works again after {nativeFailedFrames} failed frames " +
+                                $"({Time.unscaledTime - nativeFailStart:0.0} s, now in {state})");
+                nativeFailedFrames = 0;
+            }
+        }
+
+        /// <summary>
+        /// What the native Update dereferences after writing the pose (Ghidra SpectatorCam__Update,
+        /// 2026-12-08): the mode-toggle button (KataInput.ButtonPressed), thirdPersonCameraVisualization,
+        /// UpdateFOV when mFov differs from the pref, OptionsMenu.I when MenuState.sState == 2,
+        /// previewCam.gameObject, previewCamDisplay, headsetCameraModeDisplay.gameObject; cam only on
+        /// the options page. Always logged (MelonLogger), once per menu state.
+        /// </summary>
+        private static void LogNativeFailure(SpectatorCam cam, MenuState.State state)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"[SpectatorCamera] the game's SpectatorCam.Update threw this frame (state {state}, frame {Time.frameCount}); " +
+                          "the Camera Override keeps running from LateUpdate. Native references:");
+            sb.AppendLine("  mCamType " + Safe(() => cam.mCamType.ToString()) + ", mirror " + Safe(() => cam.mMirrorMode.ToString())
+                          + ", override " + ModeOptions[Mathf.Clamp(Mode, 0, ModeOptions.Length - 1)]);
+            sb.AppendLine("  mFov " + Safe(() => cam.mFov.ToString("0.##", CultureInfo.InvariantCulture))
+                          + ", SpectatorCamFOV pref " + Safe(() => Prefs.SpectatorCamFOV.mVal.ToString("0.##", CultureInfo.InvariantCulture))
+                          + " (UpdateFOV runs every frame while they differ)");
+            sb.AppendLine("  MenuState.sState " + Safe(() => MenuState.sState.ToString() + " (" + (int)MenuState.sState + ")")
+                          + ", OptionsMenu.I " + Describe(() => OptionsMenu.I) + " (read only when sState is 2)");
+            sb.AppendLine("  PlayerPreferences.I " + Describe(() => PlayerPreferences.I)
+                          + ", AllowSpectatorCamModeToggle " + Safe(() => Prefs.AllowSpectatorCamModeToggle.mVal.ToString()));
+            sb.AppendLine("  thirdPersonCameraVisualization " + Describe(() => cam.thirdPersonCameraVisualization));
+            sb.AppendLine("  previewCam " + Describe(() => cam.previewCam) + ", its gameObject " + Describe(() => cam.previewCam.gameObject));
+            sb.AppendLine("  previewCamDisplay " + Describe(() => cam.previewCamDisplay));
+            sb.AppendLine("  headsetCameraModeDisplay " + Describe(() => cam.headsetCameraModeDisplay)
+                          + ", its gameObject " + Describe(() => cam.headsetCameraModeDisplay.gameObject));
+            sb.AppendLine("  cam " + Describe(() => cam.cam) + ", shaker " + Describe(() => cam.shaker));
+            sb.Append("  If every reference above is ok, the throw is inside KataInput.ButtonPressed or UpdateFOV.");
+            MelonLogger.Log(sb.ToString());
+        }
+
+        private static string Safe(Func<string> get)
+        {
+            try { return get(); }
+            catch (Exception ex) { return "(read failed: " + ex.GetType().Name + ")"; }
+        }
+
+        /// <summary>ok 'name' (inactive), destroyed, or null (empty field).</summary>
+        private static string Describe(Func<UnityEngine.Object> get)
+        {
+            try
+            {
+                UnityEngine.Object o = get();
+                if (ReferenceEquals(o, null)) return "NULL (empty field)";
+                if (o == null) return "DESTROYED";
+                string text = "ok '" + o.name + "'";
+                GameObject go = o.TryCast<GameObject>();
+                if (go != null && !go.activeInHierarchy) text += " (inactive)";
+                return text;
+            }
+            catch (Exception ex)
+            {
+                return "(read failed: " + ex.GetType().Name + " " + ex.Message + ")";
             }
         }
 
@@ -335,7 +467,7 @@ namespace ExScoringMod
             bool page = PageShowing;
             Transform t = cam.transform;
 
-            // The native code already wrote this frame's pose; overrides go on top. Not in mirror
+            // The native code already wrote this frame's pose (even when it threw later on); overrides go on top. Not in mirror
             // mode, nor when the game's mode button switched to first person.
             bool overridable = !cam.mMirrorMode && cam.mCamType != SpectatorCam.CamType.FirstPerson;
 

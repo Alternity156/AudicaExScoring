@@ -12,9 +12,12 @@ namespace ExScoringMod
     /// <summary>
     /// Options > Spectator Camera > Camera Override: Auto. A 3rd person desktop camera that moves by
     /// itself to keep this player and the targets coming up in view. Plan and findings behind it:
-    /// claude/Auto-Spectator-Camera-Plan.md (2026-12-06). Driven from SpectatorCamera's
-    /// SpectatorCam.Update Postfix (Apply), like Follow: the game is in 3rd person static and the
-    /// pose written here replaces the native one every frame.
+    /// claude/Auto-Spectator-Camera-Plan.md (2026-12-06). Driven from SpectatorCamera.LateTick
+    /// (Apply, after the native SpectatorCam.Update), like Follow: the game is in 3rd person static
+    /// and the pose written here replaces the native one every frame.
+    ///
+    /// Silent failures are logged once per song: no headset camera (Camera.main), or no chart
+    /// 5 s into the song, with what it is still waiting on (WaitingOn).
     ///
     /// What is framed:
     ///  - The player: headset, the point on the floor under it, both guns. Always.
@@ -199,6 +202,10 @@ namespace ExScoringMod
         private static double maxSpanMs;      // longest EndMs - CueMs
         private static double maxLookMs;      // longest LookMs
         private static float nextChartCheck;
+        private const float ChartWaitLogSeconds = 5f;
+        private static float chartWaitStart = -1f;   // when this song started waiting for a chart
+        private static bool chartWaitLogged;
+        private static bool noHeadLogged;
         private static SongList.SongData chartSong;
         private static Transform arenaRoot;
         private static float arenaYaw;
@@ -249,11 +256,22 @@ namespace ExScoringMod
                 if (model != null && model.activeSelf) model.SetActive(false);
             }
 
+            bool inSong = ExScoring.menuState == MenuState.State.Launched;
+
             Camera main = Camera.main;
             Transform head = main != null ? main.transform : null;
-            if (head == null) return;
+            if (head == null)
+            {
+                if (!noHeadLogged)
+                {
+                    noHeadLogged = true;
+                    MelonLogger.Log("[SpectatorAutoCamera] " + $"no headset camera (Camera.main is {(main == null ? "missing" : "there, no transform")}) in {ExScoring.menuState}: Auto can't frame the player");
+                }
+                if (!inSong) UpdateChart(false); // still let the chart clear after a song
+                return;
+            }
+            noHeadLogged = false;
 
-            bool inSong = ExScoring.menuState == MenuState.State.Launched;
             UpdateChart(inSong);
             FindGuns();
 
@@ -540,7 +558,18 @@ namespace ExScoringMod
             if (!inSong)
             {
                 if (chartKey != null) ClearChart();
+                chartWaitStart = -1f;
+                chartWaitLogged = false;
                 return;
+            }
+            if (chartKey == null)
+            {
+                if (chartWaitStart < 0f) chartWaitStart = Time.unscaledTime;
+                else if (!chartWaitLogged && Time.unscaledTime - chartWaitStart > ChartWaitLogSeconds)
+                {
+                    chartWaitLogged = true;
+                    MelonLogger.Log("[SpectatorAutoCamera] " + $"no chart {ChartWaitLogSeconds:0} s into the song, waiting on: {WaitingOn()}. Auto frames the player only.");
+                }
             }
             if (Time.unscaledTime < nextChartCheck) return;
             nextChartCheck = Time.unscaledTime + ChartCheckSeconds;
@@ -577,6 +606,32 @@ namespace ExScoringMod
             {
                 Log("chart set-up failed: " + ex.Message);
                 nextChartCheck = Time.unscaledTime + 5f;
+            }
+        }
+
+        /// <summary>Which of the chart's sources is missing (UpdateChart's early returns, in order).</summary>
+        private static string WaitingOn()
+        {
+            try
+            {
+                var missing = new List<string>();
+                if (SongCues.I == null) missing.Add("SongCues.I");
+                SongDataHolder holder = SongDataHolder.I;
+                if (holder == null) missing.Add("SongDataHolder.I");
+                else if (holder.songData == null) missing.Add("SongDataHolder.I.songData");
+                if (KataConfig.I == null) missing.Add("KataConfig.I");
+                if (SongCues.I != null)
+                {
+                    SongCues.Cue[] cues = SongCues.I.GetCues();
+                    if (cues == null) missing.Add("cues (GetCues returned null)");
+                    else if (cues.Length == 0) missing.Add("cues (none)");
+                }
+                return missing.Count > 0 ? string.Join(", ", missing.ToArray())
+                    : "nothing missing (the chart set-up must have thrown, see 'chart set-up failed' above)";
+            }
+            catch (Exception ex)
+            {
+                return "(check failed: " + ex.Message + ")";
             }
         }
 
