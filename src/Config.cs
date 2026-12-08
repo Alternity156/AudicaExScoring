@@ -325,6 +325,7 @@ namespace ExScoringMod
             SpectatorCamera.Register(); // Options > Spectator Camera (hidden prefs)
             ExScoring.ScoreOverlay.Register(); // Options > Score Overlay (hidden prefs)
             GraphicsOptions.Register(); // Options > Graphics (hidden prefs, ex SteamFrame mod)
+            TwitchOptions.Register(); // Options > Twitch: emote providers (hidden prefs)
 
             OnModSettingsApplied();
         }
@@ -335,6 +336,7 @@ namespace ExScoringMod
             SpectatorCamera.Load();
             ExScoring.ScoreOverlay.Load();
             GraphicsOptions.Load();
+            TwitchOptions.Load();
 
             AudicaType = MelonPrefs.GetBool(Category, nameof(AudicaType));
             ExType = MelonPrefs.GetBool(Category, nameof(ExType));

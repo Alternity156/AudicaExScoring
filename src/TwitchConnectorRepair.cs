@@ -58,6 +58,7 @@ namespace ExScoringMod
         private static volatile bool inputLoopRan;
         private static volatile bool joined;
         private static volatile bool authFailed;
+        private static volatile string joinedChannel;
 
         /// <summary>TwitchConnectorMod is loaded.</summary>
         public static bool IsPresent => IrcType != null;
@@ -67,6 +68,12 @@ namespace ExScoringMod
 
         /// <summary>Connected and joined to the channel through our read loop.</summary>
         public static bool IsJoined => joined;
+
+        /// <summary>The channel the connector joined (lowercase, no '#'); null before the first join.</summary>
+        public static string JoinedChannel => joinedChannel;
+
+        /// <summary>Twitch rejected the connector's token this session.</summary>
+        public static bool AuthFailed => authFailed;
 
         public static void Apply()
         {
@@ -199,6 +206,7 @@ namespace ExScoringMod
                     {
                         // Without the membership capability the only JOIN Twitch sends is our own.
                         joined = true;
+                        if (parts.Length > 2) joinedChannel = parts[2].TrimStart('#').Trim().ToLowerInvariant();
                         DebugLog.Log("[TwitchConnectorRepair] Joined " + (parts.Length > 2 ? parts[2] : "channel"));
                     }
                 }

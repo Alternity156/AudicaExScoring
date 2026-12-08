@@ -31,6 +31,11 @@ namespace ExScoringMod
     /// The streamer's own lines, which Twitch doesn't echo to the sender, are added when the connector
     /// sends them. Whispers and server lines still come from the native connection.
     ///
+    /// Emotes: every chat line goes through TwitchEmotes.Submit, which rewrites its emotes tag
+    /// (Twitch, BTTV, FFZ, 7TV) and hands it back to DeliverChatLine once its images are loaded.
+    /// Other lines have their emotes tag emptied before tokenize, whose Int32.Parse throws on
+    /// Twitch's newer "emotesv2_" IDs.
+    ///
     /// Byref struct calls (tokenize, the listener delegates) go through il2cpp_runtime_invoke directly
     /// with pointers into GC-allocated boxes: the unhollowed wrappers pass the box pointer for "ref
     /// struct" parameters where il2cpp expects the struct's data.
@@ -74,11 +79,22 @@ namespace ExScoringMod
         /// <summary>The in-game chat shows TwitchConnectorMod's messages instead of its own connection's.</summary>
         public static bool BridgeActive => connectorWired && TwitchConnectorRepair.IsJoined && !broken;
 
+        /// <summary>The game's chat client is running (Show Chat is on).</summary>
+        public static bool ChatEnabled
+        {
+            get
+            {
+                TwitchChatClientInternal ci = TwitchChatClientInternal._singleton;
+                return ci != null && ci._isInitialized;
+            }
+        }
+
         public static void Init()
         {
             if (initialized) return;
             initialized = true;
 
+            TwitchEmotes.Init();
             TwitchConnectorRepair.Apply();
             if (TwitchConnectorRepair.IsPresent)
                 WireConnector();
@@ -101,7 +117,7 @@ namespace ExScoringMod
             if (lines == null || !BridgeActive) return;
 
             foreach (string line in lines)
-                DeliverBridgedLine(line);
+                TwitchEmotes.Submit(line);
         }
 
         // ── Native ring fix ────────────────────────────────────────────────────────
@@ -158,14 +174,22 @@ namespace ExScoringMod
                 DebugLog.Log("[TwitchChatFix] Ring wrapped: handled " + pending.Count + " lines the game would have dropped.");
 
             for (int i = 0; i < pending.Count; i++)
-                HandleNativeLine(ci, conn, pending[i]);
+            {
+                // One bad line must not turn the whole fix off.
+                try { HandleNativeLine(ci, conn, pending[i]); }
+                catch (Exception e) { DebugLog.Log("[TwitchChatFix] Line skipped (" + e.Message + "): " + pending[i]); }
+            }
             pending.Clear();
         }
 
-        // Same per-line handling as TwitchChatClientInternal.ProcessStream.
+        // Same per-line handling as TwitchChatClientInternal.ProcessStream. Chat lines (PRIVMSG) go
+        // to the chat listeners through TwitchEmotes instead; the server side still sees them.
         private static void HandleNativeLine(TwitchChatClientInternal ci, TwitchChatServerConnection conn, string line)
         {
-            Tokenized t = Tokenize(line);
+            TwitchEmotes.ObserveServerLine(line);
+            bool privmsg = IsPrivmsg(line);
+
+            Tokenized t = Tokenize(TwitchEmotes.StripEmotesTag(line));
             if (t == null) return;
 
             int serverType = (int)t.Server.type;
@@ -196,9 +220,14 @@ namespace ExScoringMod
             }
 
             int chatType = (int)t.Chat.type;
-            if (chatType == ChatUserMessage)
+            if (privmsg)
             {
                 // While bridged, chat comes from TwitchConnectorMod instead.
+                if (!BridgeActive)
+                    TwitchEmotes.Submit(line);
+            }
+            else if (chatType == ChatUserMessage)
+            {
                 if (!BridgeActive)
                     InvokeAll(ci._chatMessageListeners, chatInvokeMethod, t.ChatData);
             }
@@ -243,6 +272,26 @@ namespace ExScoringMod
             }
             conn._state = TwitchChatServerConnection.ConnectionState.INVALID;
             conn._wasConnected = false;
+        }
+
+        // "[@tags] [:prefix] PRIVMSG ..."
+        private static bool IsPrivmsg(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            int i = 0;
+            if (line[0] == '@')
+            {
+                i = line.IndexOf(' ');
+                if (i < 0) return false;
+                i++;
+            }
+            if (i < line.Length && line[i] == ':')
+            {
+                i = line.IndexOf(' ', i);
+                if (i < 0) return false;
+                i++;
+            }
+            return string.CompareOrdinal(line, i, "PRIVMSG ", 0, 8) == 0;
         }
 
         private static string PongFor(string pingLine)
@@ -298,7 +347,7 @@ namespace ExScoringMod
                     return;
                 }
                 string raw = eventArgs != null ? rawMessageField.GetValue(eventArgs) as string : null;
-                if (!string.IsNullOrEmpty(raw)) DeliverBridgedLine(raw);
+                if (!string.IsNullOrEmpty(raw)) TwitchEmotes.Submit(raw);
             }
             catch (Exception e)
             {
@@ -320,15 +369,27 @@ namespace ExScoringMod
             lock (ownMessages) ownMessages.Enqueue(line);
         }
 
-        private static void DeliverBridgedLine(string line)
+        /// <summary>
+        /// Shows a chat line (its emotes tag already rewritten by TwitchEmotes) in the in-game chat:
+        /// tokenize, then every chat listener, as ProcessStream does.
+        /// </summary>
+        public static void DeliverChatLine(string line)
         {
+            if (broken) return;
             TwitchChatClientInternal ci = TwitchChatClientInternal._singleton;
             if (ci == null || !ci._isInitialized) return;   // in-game chat not enabled
             if (!EnsureNative()) return;
 
-            Tokenized t = Tokenize(line);
-            if (t == null || (int)t.Chat.type != ChatUserMessage) return;
-            InvokeAll(ci._chatMessageListeners, chatInvokeMethod, t.ChatData);
+            try
+            {
+                Tokenized t = Tokenize(line);
+                if (t == null || (int)t.Chat.type != ChatUserMessage) return;
+                InvokeAll(ci._chatMessageListeners, chatInvokeMethod, t.ChatData);
+            }
+            catch (Exception e)
+            {
+                DebugLog.Log("[TwitchChatFix] Chat line not shown (" + e.Message + "): " + line);
+            }
         }
 
         // ── Il2Cpp plumbing ────────────────────────────────────────────────────────

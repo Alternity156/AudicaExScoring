@@ -2778,6 +2778,15 @@ namespace ExScoringMod
                             default: FolderEditMode.AppendTyped(label); break;
                         }
                     }
+                    else if (TwitchOptions.EnteringChannel)
+                    {
+                        switch (label)
+                        {
+                            case "done": TwitchOptions.FinishChannelEntry(); break;
+                            case "clear": TwitchOptions.ClearChannel(); break;
+                            default: TwitchOptions.AppendChannel(label); break;
+                        }
+                    }
                     else
                     {
                         return true;
@@ -2818,6 +2827,10 @@ namespace ExScoringMod
                     {
                         FolderEditMode.BackspaceTyped();
                     }
+                    else if (TwitchOptions.EnteringChannel)
+                    {
+                        TwitchOptions.BackspaceChannel();
+                    }
                     else
                     {
                         return true;
@@ -2854,6 +2867,10 @@ namespace ExScoringMod
                     else if (FolderEditMode.Typing)
                     {
                         FolderEditMode.AppendTyped(" ");
+                    }
+                    else if (TwitchOptions.EnteringChannel)
+                    {
+                        TwitchOptions.AppendChannel("_");   // Twitch names have underscores, never spaces
                     }
                     else
                     {

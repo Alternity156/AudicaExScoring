@@ -888,6 +888,8 @@ namespace ExScoringMod
 
             new OptionsCategory(GraphicsOptions.CategoryId, "Graphics", GraphicsOptions.BuildPage),
 
+            new OptionsCategory(TwitchOptions.CategoryId, "Twitch", TwitchOptions.BuildPage),
+
             new OptionsCategory("opt_data", "Data", () =>
             {
                 OptionsMenuFunctions.GetEnableRunDataSaving();

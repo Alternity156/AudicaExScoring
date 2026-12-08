@@ -637,6 +637,8 @@ namespace ExScoringMod
                 FolderRowManager.RefreshList();
 
             TwitchChatFix.Tick(); // the streamer's own lines sent through TwitchConnectorMod, into the in-game chat
+            TwitchEmotes.Tick(); // emote downloads, chat lines waiting on them, animated emotes
+            TwitchOptions.Tick(); // Options > Twitch: channel typing, connection status
             TrippyMenu.Tick();
             TickGradeVisualAnimation();
             MpSession.Tick();

@@ -251,6 +251,7 @@
     <Compile Include="src\FolderOpsJournal.cs" />
     <Compile Include="src\FolderRowManager.cs" />
     <Compile Include="src\GameplayStatsPanel.cs" />
+    <Compile Include="src\GifDecoder.cs" />
     <Compile Include="src\GlobalOptions.cs" />
     <Compile Include="src\GradeDisplay.cs" />
     <Compile Include="src\GradeSystem.cs" />
@@ -385,6 +386,8 @@
     <Compile Include="src\TrippyMenu.cs" />
     <Compile Include="src\TwitchChatFix.cs" />
     <Compile Include="src\TwitchConnectorRepair.cs" />
+    <Compile Include="src\TwitchEmotes.cs" />
+    <Compile Include="src\TwitchOptions.cs" />
     <Compile Include="src\UI.cs" />
     <Compile Include="src\UserSettingsSync.cs" />
     <Compile Include="src\Utils.cs" />
@@ -427,6 +430,7 @@
     <Compile Include="csvorbis\Time0.cs" />
     <Compile Include="csvorbis\VorbisFile.cs" />
     <Compile Include="src\VirtualSongList.cs" />
+    <Compile Include="src\WebPDecoder.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>
