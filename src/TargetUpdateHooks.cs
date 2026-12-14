@@ -128,6 +128,11 @@ namespace ExScoringMod
                     {
                         PrepareForSong();
                     }
+                    else
+                    {
+                        // Left the song (e.g. Song List from the pause menu): no line chain may stay on screen.
+                        LineChain.Reset();
+                    }
                 }
                 catch (Exception e)
                 {

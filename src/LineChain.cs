@@ -41,6 +41,9 @@ namespace ExScoringMod
     ///     so Gun.Fire on a node sees the native value.
     ///  4. End: a break (a member passed), the last plain node hit, or an 8 tail hit (hand over: its
     ///     own OnHit re-Inits the beam to the tail and its mIsSustaining keeps the gun sustaining).
+    ///     Leaving the song (any menu state other than Launching/Launched) clears everything (Reset).
+    ///  5. Curve: the line is a centripetal Catmull-Rom spline through the head and every node; the
+    ///     moving point reaches each node at its tick and moves at an even speed along the curve.
     ///
     /// Debug "Line Chain Test Mode" (Options > Debug, session only, <see cref="TestMode"/>): every
     /// chain becomes a line chain at load; no fail and no saving/uploading, like the Chain Sustain
@@ -62,6 +65,7 @@ namespace ExScoringMod
         // Look. Tunable.
         private const float LineWidth = 0.05f;
         private const float TowardPlayerZ = 0.15f;   // native chain lines are pulled 0.15 toward the player
+        private const int CurveSamples = 10;          // curve samples per segment between two points
         private static readonly Color DarkColor = new Color(0.03f, 0.03f, 0.03f, 1f);
 
         private const int MaxChainWalk = 1024;
@@ -193,6 +197,10 @@ namespace ExScoringMod
             public GameObject Root;
             public LineRenderer Lit;
             public LineRenderer Dark;
+            public readonly List<Vector3> Curve = new List<Vector3>(128);       // sampled curve, world
+            public readonly List<float> CurveLength = new List<float>(128);    // length along it to each sample
+            public int[] SegmentStart;                                          // curve index of each point
+            public bool CurveValid;
         }
 
         private class NodeLook
@@ -222,7 +230,10 @@ namespace ExScoringMod
         private static readonly List<Vector3> scratch = new List<Vector3>(64);
         private static bool tickErrorLogged;
 
-        /// <summary>Called when a song is Launching: the previous song's lines are gone.</summary>
+        /// <summary>
+        /// Clears every line, its beam and sound. Called when a song is Launching and whenever the game
+        /// leaves the song (any other menu state, e.g. Song List from the pause menu).
+        /// </summary>
         internal static void Reset()
         {
             foreach (Line line in Lines.Values)
@@ -396,7 +407,7 @@ namespace ExScoringMod
             try
             {
                 AudioDriver audio = AudioDriver.I;
-                if (audio == null) return;
+                if (audio == null) { Reset(); return; } // no song playing: nothing may stay on screen
                 float now = audio.GetTick((AudioDriver.TickContext)1);
 
                 finished.Clear();
@@ -409,6 +420,7 @@ namespace ExScoringMod
                         continue;
                     }
                     RefreshPositions(line);
+                    BuildCurve(line);
                     Step(line, now);
                     Draw(line, now);
                 }
@@ -544,25 +556,117 @@ namespace ExScoringMod
             if (aimed != null && aimed.Pointer == line.Proxy.Pointer) beam.gameObject.SetActive(false);
         }
 
-        /// <summary>The point on the line at a song tick, and the index of the segment it is on.</summary>
-        private static Vector3 PointAt(Line line, float tick, out int segment)
+        // ── Curve ──
+        //
+        // A centripetal Catmull-Rom spline through the head and every node (it passes exactly through
+        // each of them, and the centripetal form doesn't loop or overshoot on tight or uneven turns).
+        // Each segment between two points is sampled CurveSamples times; the moving point reaches each
+        // node exactly at its tick and moves at an even speed along the curve in between.
+
+        /// <summary>Rebuilds the line's curve from the current point positions (every frame).</summary>
+        private static void BuildCurve(Line line)
+        {
+            line.CurveValid = false;
+            List<Point> pts = line.Points;
+            int n = pts.Count;
+            if (n < 2) return;
+            for (int i = 0; i < n; i++) if (!pts[i].HasPosition) return;
+
+            line.Curve.Clear();
+            line.CurveLength.Clear();
+            if (line.SegmentStart == null || line.SegmentStart.Length != n) line.SegmentStart = new int[n];
+
+            for (int i = 0; i < n - 1; i++)
+            {
+                Vector3 p1 = pts[i].Position;
+                Vector3 p2 = pts[i + 1].Position;
+                Vector3 p0 = i > 0 ? pts[i - 1].Position : p1 + (p1 - p2);       // mirrored end
+                Vector3 p3 = i + 2 < n ? pts[i + 2].Position : p2 + (p2 - p1);   // mirrored end
+
+                line.SegmentStart[i] = line.Curve.Count;
+                for (int j = 0; j < CurveSamples; j++)
+                    AddCurvePoint(line, CatmullRom(p0, p1, p2, p3, j / (float)CurveSamples));
+            }
+            line.SegmentStart[n - 1] = line.Curve.Count;
+            AddCurvePoint(line, pts[n - 1].Position);
+            line.CurveValid = true;
+        }
+
+        private static void AddCurvePoint(Line line, Vector3 p)
+        {
+            int c = line.Curve.Count;
+            float length = c == 0 ? 0f : line.CurveLength[c - 1] + Vector3.Distance(line.Curve[c - 1], p);
+            line.Curve.Add(p);
+            line.CurveLength.Add(length);
+        }
+
+        /// <summary>Centripetal Catmull-Rom (alpha 0.5, Barry-Goldman) between p1 and p2, u in 0..1.</summary>
+        private static Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float u)
+        {
+            const float Eps = 1e-4f;
+            float t0 = 0f;
+            float t1 = t0 + Mathf.Max(Mathf.Sqrt(Vector3.Distance(p0, p1)), Eps);
+            float t2 = t1 + Mathf.Max(Mathf.Sqrt(Vector3.Distance(p1, p2)), Eps);
+            float t3 = t2 + Mathf.Max(Mathf.Sqrt(Vector3.Distance(p2, p3)), Eps);
+            float t = Mathf.Lerp(t1, t2, u);
+
+            Vector3 a1 = (t1 - t) / (t1 - t0) * p0 + (t - t0) / (t1 - t0) * p1;
+            Vector3 a2 = (t2 - t) / (t2 - t1) * p1 + (t - t1) / (t2 - t1) * p2;
+            Vector3 a3 = (t3 - t) / (t3 - t2) * p2 + (t - t2) / (t3 - t2) * p3;
+            Vector3 b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2;
+            Vector3 b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3;
+            return (t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2;
+        }
+
+        /// <summary>
+        /// The point on the line at a song tick, and the index of the curve sample just before it
+        /// (or of the point before it when the curve isn't built).
+        /// </summary>
+        private static Vector3 PointAt(Line line, float tick, out int index)
         {
             List<Point> pts = line.Points;
-            segment = 0;
+            index = 0;
             if (tick <= pts[0].Tick) return pts[0].Position;
+
+            int seg = -1;
+            float f = 1f;
             for (int i = 0; i < pts.Count - 1; i++)
             {
-                Point a = pts[i], b = pts[i + 1];
-                if (tick <= b.Tick)
+                if (tick <= pts[i + 1].Tick)
                 {
-                    segment = i;
-                    float span = b.Tick - a.Tick;
-                    float t = span > 0f ? (tick - a.Tick) / span : 1f;
-                    return Vector3.Lerp(a.Position, b.Position, t);
+                    seg = i;
+                    float span = pts[i + 1].Tick - pts[i].Tick;
+                    f = span > 0f ? (tick - pts[i].Tick) / span : 1f;
+                    break;
                 }
             }
-            segment = pts.Count - 1;
-            return pts[pts.Count - 1].Position;
+
+            if (!line.CurveValid)
+            {
+                if (seg < 0) { index = pts.Count - 1; return pts[pts.Count - 1].Position; }
+                index = seg;
+                return Vector3.Lerp(pts[seg].Position, pts[seg + 1].Position, f);
+            }
+
+            List<Vector3> curve = line.Curve;
+            List<float> length = line.CurveLength;
+            if (seg < 0) { index = curve.Count - 1; return curve[curve.Count - 1]; }
+
+            // Even speed inside the segment: the same fraction of its length as of its ticks.
+            int from = line.SegmentStart[seg], to = line.SegmentStart[seg + 1];
+            float target = Mathf.Lerp(length[from], length[to], f);
+            for (int k = from; k < to; k++)
+            {
+                if (target <= length[k + 1])
+                {
+                    index = k;
+                    float piece = length[k + 1] - length[k];
+                    float g = piece > 0f ? (target - length[k]) / piece : 1f;
+                    return Vector3.Lerp(curve[k], curve[k + 1], g);
+                }
+            }
+            index = to;
+            return curve[to];
         }
 
         // ── Drawing ──
@@ -571,10 +675,7 @@ namespace ExScoringMod
         {
             if (line.Points.Count < 2) return;
 
-            bool visible = line.Started || HeadShowing(line);
-            for (int i = 0; visible && i < line.Points.Count; i++)
-                if (!line.Points[i].HasPosition) visible = false;
-
+            bool visible = (line.Started || HeadShowing(line)) && line.CurveValid;
             if (!visible)
             {
                 if (line.Root != null && line.Root.activeSelf) line.Root.SetActive(false);
@@ -585,28 +686,29 @@ namespace ExScoringMod
             if (!line.Root.activeSelf) line.Root.SetActive(true);
 
             Vector3 toward = new Vector3(0f, 0f, -TowardPlayerZ);
-            List<Point> pts = line.Points;
+            List<Vector3> curve = line.Curve;
 
-            if (!line.Started || now <= pts[0].Tick)
+            if (!line.Started || now <= line.Points[0].Tick)
             {
                 scratch.Clear();
-                for (int i = 0; i < pts.Count; i++) scratch.Add(pts[i].Position + toward);
+                for (int i = 0; i < curve.Count; i++) scratch.Add(curve[i] + toward);
                 SetPositions(line.Lit, scratch);
+                line.Lit.enabled = true;
                 line.Dark.enabled = false;
                 return;
             }
 
-            Vector3 progress = PointAt(line, now, out int seg) + toward;
+            Vector3 progress = PointAt(line, now, out int k) + toward;
 
             scratch.Clear();
-            for (int i = 0; i <= seg && i < pts.Count; i++) scratch.Add(pts[i].Position + toward);
+            for (int i = 0; i <= k && i < curve.Count; i++) scratch.Add(curve[i] + toward);
             scratch.Add(progress);
             SetPositions(line.Dark, scratch);
             line.Dark.enabled = true;
 
             scratch.Clear();
             scratch.Add(progress);
-            for (int i = seg + 1; i < pts.Count; i++) scratch.Add(pts[i].Position + toward);
+            for (int i = k + 1; i < curve.Count; i++) scratch.Add(curve[i] + toward);
             if (scratch.Count >= 2)
             {
                 SetPositions(line.Lit, scratch);
