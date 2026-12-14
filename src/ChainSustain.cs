@@ -38,7 +38,11 @@ namespace ExScoringMod
     ///
     /// Debug "Chain Sustain Test Mode" (Options > Debug, session only): every chain tail becomes a
     /// one-measure chain sustain at load, the game is forced into no-fail, and nothing is saved or
-    /// uploaded (see TestModeActive and Hooks.SongEndOnSongOverPatch).
+    /// uploaded (see TestModeActive and Hooks.SongEndOnSongOverPatch). "Line Chain Test Mode"
+    /// (LineChain.TestMode) shares the no-fail / no-save part.
+    ///
+    /// Line chains (chart behavior 9 on the ChainStart, LineChain.cs) are converted in the same
+    /// load postfix: LineChain.ConvertHeads after pass 1, LineChain.FinishHeads after pass 3.
     /// </summary>
     internal static class ChainSustain
     {
@@ -78,8 +82,11 @@ namespace ExScoringMod
             return IsChainSustain(cue) ? BehaviorName : cue.behavior.ToString();
         }
 
-        /// <summary>True while the debug test mode is on (no scoring, no fail, converted tails).</summary>
-        public static bool TestModeActive => Config.ChainSustainTestMode;
+        /// <summary>
+        /// True while a debug test mode is on (no fail, runs not saved or uploaded): Chain Sustain
+        /// Test Mode (converted tails) or Line Chain Test Mode (LineChain.TestMode, converted chains).
+        /// </summary>
+        public static bool TestModeActive => Config.ChainSustainTestMode || LineChain.TestMode;
 
         // ══════════════════════════════════════════════════════════════════
         //  1. Load: 8 -> Chain + marker (and test mode tail conversion)
@@ -144,6 +151,9 @@ namespace ExScoringMod
                 converted++;
             }
 
+            // Line chains: chart behavior 9 -> ChainStart (before the chain link checks below).
+            LineChain.ConvertHeads(all);
+
             // Same-hand neighbours, in array order (the order HookUpChains links in).
             int[] prevSameHand = new int[n];
             int[] nextSameHand = new int[n];
@@ -164,7 +174,7 @@ namespace ExScoringMod
 
             // Pass 2 (debug test mode): every chain tail becomes a one-measure chain sustain.
             int testConverted = 0;
-            if (TestModeActive)
+            if (Config.ChainSustainTestMode)
             {
                 for (int i = 0; i < n; i++)
                 {
@@ -199,6 +209,9 @@ namespace ExScoringMod
                     asChain++;
                 }
             }
+
+            // Line chains: test mode, validation and registration (needs the final tails).
+            LineChain.FinishHeads(all, nextSameHand);
 
             TargetUpdateHooks.NoteLoadedCues(all);
 

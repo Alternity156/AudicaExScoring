@@ -1070,6 +1070,12 @@ namespace ExScoringMod
                     "For testing only, resets when the game closes: every chain tail becomes a 1-measure chain sustain, you can't fail, and runs aren't saved or uploaded. Applies to the next song you start");
                 OptionsMenuClone.AddRow(chainSustainTestToggle);
 
+                var lineChainTestToggle = OptionsMenuClone.CreateToggle(0, "Line Chain Test Mode",
+                    () => LineChain.TestMode,
+                    v => { LineChain.TestMode = v; },
+                    "For testing only, resets when the game closes: every chain becomes a line chain, you can't fail, and runs aren't saved or uploaded. Applies to the next song you start");
+                OptionsMenuClone.AddRow(lineChainTestToggle);
+
                 // Online play state dumps, written to the MelonLoader log (shown even with Enable Logs off).
                 OptionsMenuClone.AddRow(OptionsMenuClone.CreateHeader(0, "Online Play Dumps"));
                 var sessionDump = OptionsMenuClone.CreateButton(0, "Session",

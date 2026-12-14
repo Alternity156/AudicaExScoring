@@ -660,6 +660,7 @@ namespace ExScoringMod
             ScoreOverlay.Tick(); // desktop score overlay fade, texts and shot fade-outs
             Arenas.Tick(); // switches to the last custom arena once the menu is up after launch
             Authorable.AuthorableModifiers.Tick(); // runs the song's Authorable Modifiers that are due
+            LineChain.Tick(); // line chains: the line, its progress and the sustain beam that follows it
 
             // Safety net: never let the search keyboard stay up during a song, even if it was
             // reopened mid-launch or the launch skipped MenuState.SetState.

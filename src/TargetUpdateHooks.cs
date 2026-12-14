@@ -20,9 +20,9 @@ namespace ExScoringMod
     ///
     /// So neither method is patched at startup. They are patched, once and for the rest of the
     /// session (the patch is never removed), only when a song needs them:
-    ///  - Target.Update: chain sustains (ChainSustain), Either chain nodes (EitherHandTargets
-    ///    fixes 2 + 3), node-style chain arrows (ChainArrow.UpdateNodeArrow), or the Either-hand
-    ///    lifecycle log (debug logs on and Either targets in the song).
+    ///  - Target.Update: chain sustains (ChainSustain), line chains (LineChain), Either chain nodes
+    ///    (EitherHandTargets fixes 2 + 3), node-style chain arrows (ChainArrow.UpdateNodeArrow), or
+    ///    the Either-hand lifecycle log (debug logs on and Either targets in the song).
     ///  - UpdateChainLineAnim: line-style chain arrows (ChainArrow.UpdateLineArrow).
     /// The need is worked out when the song's cues load (NoteLoadedCues, from ChainSustain's
     /// LoadCuesFromJson postfix) and applied when the song is Launched; as a fallback, a target
@@ -47,7 +47,9 @@ namespace ExScoringMod
             ChainSustain = 4,   // ChainSustain's hit prefix
             EitherChain = 8,    // EitherHandTargets' owner swap
             Either = 16,        // handType Either (any behavior)
-            EitherTrack = 32    // EitherHandTargets' lifecycle log
+            EitherTrack = 32,   // EitherHandTargets' lifecycle log
+            LineMember = 64,    // a line chain's node or chain sustain tail (LineChain: silent, fire hidden)
+            LineNode = 128      // a line chain's plain node (LineChain: hidden every frame)
         }
 
         private static readonly Dictionary<IntPtr, Work> Registry = new Dictionary<IntPtr, Work>();
@@ -120,6 +122,7 @@ namespace ExScoringMod
                         Registry.Clear();
                         LiveChainNodes = 0;
                         LiveEitherTargets = 0;
+                        LineChain.Reset();
                     }
                     else if (state == MenuState.State.Launched)
                     {
@@ -136,6 +139,11 @@ namespace ExScoringMod
         private static void PrepareForSong()
         {
             if (loadedHasChainSustains) EnsureUpdatePatched("chain sustains in this song");
+            if (LineChain.LoadedHasLineChains)
+            {
+                EnsureUpdatePatched("line chains in this song");
+                LineChain.EnsurePatched("line chains in this song");
+            }
             if (loadedHasEitherChains) EnsureUpdatePatched("Either chains in this song");
             if (loadedHasChains && ChainArrow.NodeStyleActive) EnsureUpdatePatched("node-style chain arrows");
             if (loadedHasEitherTargets && Config.DebugLogs) EnsureUpdatePatched("Either-hand log (debug logs on)");
@@ -182,6 +190,11 @@ namespace ExScoringMod
                     w |= ChainSustain.IsChainSustain(cue) ? Work.ChainSustain : Work.ChainNode;
                     if (either) w |= Work.EitherChain;
                 }
+
+                // Line chains (LineChain.cs): nodes are hidden (no node arrow), nodes and an 8 tail are silent.
+                LineChain.Member member = LineChain.OnSpawned(target, cue);
+                if (member == LineChain.Member.Node) w = (w & ~Work.ChainNode) | Work.LineMember | Work.LineNode;
+                else if (member == LineChain.Member.Tail) w |= Work.LineMember;
                 if (either)
                 {
                     w |= Work.Either;
@@ -197,7 +210,7 @@ namespace ExScoringMod
                     ChainArrow.ApplySpawnColor(target, cue.handType);
 
                 // Fallback for a song whose needs weren't known at launch.
-                if ((w & (Work.ChainSustain | Work.EitherChain | Work.EitherTrack)) != 0 ||
+                if ((w & (Work.ChainSustain | Work.EitherChain | Work.EitherTrack | Work.LineMember)) != 0 ||
                     ((w & Work.ChainNode) != 0 && ChainArrow.NodeStyleActive))
                     EnsureUpdatePatched("a target that needs it spawned");
                 if ((w & Work.Chain) != 0 && LineArrowActive)
@@ -215,6 +228,7 @@ namespace ExScoringMod
 
         private static void Forget(IntPtr key)
         {
+            LineChain.Forget(key);
             if (!Registry.TryGetValue(key, out Work w)) return;
             Registry.Remove(key);
             if ((w & Work.Chain) != 0 && LiveChainNodes > 0) LiveChainNodes--;
@@ -284,17 +298,21 @@ namespace ExScoringMod
         // ══════════════════════════════════════════════════════════════════
 
         // Same order as the separate patches they replace:
-        //   prefix:  EitherHandTargets owner swap (was Priority.First), then ChainSustain's hit;
-        //   postfix: node arrow (was normal priority), then the Either swap restore and log (was Last).
+        //   prefix:  EitherHandTargets owner swap (was Priority.First), LineChain's member flag, then
+        //            ChainSustain's hit (its Fire on a line chain's tail is then hidden too);
+        //   postfix: node arrow (was normal priority), line node hiding, then the Either swap restore,
+        //            LineChain's flag and the Either log (was Last).
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void UpdatePrefix(Target __instance)
         {
             EitherHandTargets.RestoreSwap(); // in case a previous call threw before its postfix
+            LineChain.EndMemberUpdate();     // same
             if ((object)__instance == null) return;
             if (!Registry.TryGetValue(__instance.Pointer, out Work w) || w == Work.None) return;
 
             if ((w & Work.EitherChain) != 0) EitherHandTargets.OnTargetUpdatePrefix(__instance);
+            if ((w & Work.LineMember) != 0) LineChain.BeginMemberUpdate();
             if ((w & Work.ChainSustain) != 0) ChainSustain.OnTargetUpdatePrefix(__instance);
         }
 
@@ -305,15 +323,23 @@ namespace ExScoringMod
             if ((object)__instance != null) Registry.TryGetValue(__instance.Pointer, out w);
 
             if ((w & Work.ChainNode) != 0) ChainArrow.UpdateNodeArrow(__instance);
+            if ((w & Work.LineNode) != 0) LineChain.HideNode(__instance);
             EitherHandTargets.RestoreSwap();
+            LineChain.EndMemberUpdate();
             if ((w & Work.EitherTrack) != 0) EitherHandTargets.TrackOnUpdate(__instance);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void ChainLinePostfix(Target __instance)
         {
-            // Native only calls this for targets with a chain line, so no registry filter here.
+            // Native only calls this for targets with a chain line, so no registry filter here,
+            // except line chain members, whose chain line is hidden (LineChain.cs).
             if ((object)__instance == null) return;
+            if (Registry.TryGetValue(__instance.Pointer, out Work w) && (w & Work.LineMember) != 0)
+            {
+                ChainArrow.Hide(__instance);
+                return;
+            }
             ChainArrow.UpdateLineArrow(__instance);
         }
     }

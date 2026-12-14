@@ -263,6 +263,7 @@
     <Compile Include="src\LatestMaudica.cs" />
     <Compile Include="src\LaunchPanelVisibility.cs" />
     <Compile Include="src\LeaderboardStatsButton.cs" />
+    <Compile Include="src\LineChain.cs" />
     <Compile Include="src\LobbyLaunchButton.cs" />
     <Compile Include="src\LobbyPanel.cs" />
     <Compile Include="src\LobbySongList.cs" />
